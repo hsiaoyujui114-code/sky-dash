@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
-    "build": "vite build && npx shx cp dist/index.html sky-dash.html",
+    "build": "npx shx cp index.template.html index.html && vite build && npx shx cp dist/index.html sky-dash.html && npx shx cp dist/index.html index.html",
     "preview": "vite preview",
     "clean": "rm -rf dist",
     "lint": "tsc --noEmit"
