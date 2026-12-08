@@ -6,6 +6,7 @@ import {
   Star,
   Crosshair,
   Play,
+  Pause,
   RotateCcw,
   History,
   X,
@@ -18,6 +19,7 @@ import {
   HelpCircle,
   Sparkles,
   Clock,
+  Flame,
 } from "lucide-react";
 import Peer, { DataConnection } from "peerjs";
 
@@ -40,9 +42,12 @@ import {
   ShipConfig,
   Player,
   Obstacle,
+  ObstacleType,
   Item,
   Particle,
   Bullet,
+  EnemyBullet,
+  Boss,
   ScoreRecord,
 } from "./game/types";
 import { SeededRandom, generateWorldCode, codeToSeed } from "./game/utils";
@@ -65,6 +70,9 @@ export default function Game() {
   const [currentLevel, setCurrentLevel] = useState<Difficulty>("easy");
   const [currentShip, setCurrentShip] = useState<ShipType>("classic");
   const [progress, setProgress] = useState(0); // 0 to 100
+  const [isPaused, setIsPaused] = useState(false);
+  const [comboState, setComboState] = useState({ count: 0, timer: 0, multiplier: 1 });
+  const [bossUi, setBossUi] = useState({ active: false, hp: 0, maxHp: 0, level: 1 });
 
   // Multiplayer state
   const [peer, setPeer] = useState<Peer | null>(null);
@@ -79,15 +87,6 @@ export default function Game() {
   const roomIdRef = useRef("");
   const isMultiplayerRef = useRef(false);
   const [playerName, setPlayerName] = useState("");
-  const [adminPassword, setAdminPassword] = useState("");
-  const [adminAuthError, setAdminAuthError] = useState("");
-  const [adminSeedInput, setAdminSeedInput] = useState("");
-  const [isAdmin, setIsAdmin] = useState(false);
-  const [adminMapDensity, setAdminMapDensity] = useState(1);
-  const [adminMapSeed, setAdminMapSeed] = useState("");
-  const [customMapElements, setCustomMapElements] = useState<Array<{type: 'item' | 'obstacle', itemType?: string, obstacleType?: 'top' | 'bottom' | 'floating', x: number, y: number, id: string}>>([]);
-  const [selectedElement, setSelectedElement] = useState<string | null>(null);
-  const [editMode, setEditMode] = useState<'place-item' | 'place-obstacle' | null>(null);
   const [roomState, setRoomState] = useState<any>(null);
   const roomStateRef = useRef<any>(null);
   const [multiplayerGoal, setMultiplayerGoal] = useState(5000);
@@ -133,6 +132,7 @@ export default function Game() {
   const itemsRef = useRef<Item[]>([]);
   const particlesRef = useRef<Particle[]>([]);
   const bulletsRef = useRef<Bullet[]>([]);
+  const enemyBulletsRef = useRef<EnemyBullet[]>([]);
   const countdownIntervalRef = useRef<NodeJS.Timeout | null>(null);
 
   const frameCountRef = useRef(0);
@@ -142,7 +142,27 @@ export default function Game() {
   const obstacleIdCounter = useRef(0);
   const itemIdCounter = useRef(0);
   const bulletIdCounter = useRef(0);
+  const enemyBulletIdCounter = useRef(0);
   const portalTimerRef = useRef<number | null>(null);
+  const isPausedRef = useRef(false);
+  const comboRef = useRef({ count: 0, timer: 0, maxTimer: 240 });
+  const bossRef = useRef<Boss>({
+    active: false,
+    entering: false,
+    x: CANVAS_WIDTH + 120,
+    y: CANVAS_HEIGHT / 2 - 48,
+    width: 96,
+    height: 96,
+    vy: 2.2,
+    hp: 12,
+    maxHp: 12,
+    level: 1,
+    attackTimer: 0,
+    hitFlash: 0,
+  });
+  const nextBossScoreRef = useRef(2000);
+  const bossBannerTimerRef = useRef(0);
+  const bossWeaponDropTimerRef = useRef(0);
 
   const powerupsRef = useRef({
     shield: 0,
@@ -571,6 +591,48 @@ export default function Game() {
     });
   };
 
+  const getComboMultiplier = (count: number) => {
+    if (count >= 15) return 3;
+    if (count >= 10) return 2.5;
+    if (count >= 6) return 2;
+    if (count >= 3) return 1.5;
+    return 1;
+  };
+
+  const triggerCombo = () => {
+    comboRef.current.count += 1;
+    comboRef.current.timer = comboRef.current.maxTimer;
+    const multiplier = getComboMultiplier(comboRef.current.count);
+    setComboState({
+      count: comboRef.current.count,
+      timer: comboRef.current.timer,
+      multiplier,
+    });
+    return multiplier;
+  };
+
+  const togglePause = useCallback(() => {
+    if (!isPlayingRef.current || isMultiplayerRef.current) return;
+    const nextPaused = !isPausedRef.current;
+    isPausedRef.current = nextPaused;
+    setIsPaused(nextPaused);
+    isThrusting.current = false;
+    if (!nextPaused) {
+      lastTimeRef.current = performance.now();
+      accumulatorRef.current = 0;
+    }
+  }, []);
+
+  const exitSinglePlayerGame = () => {
+    isPlayingRef.current = false;
+    isPausedRef.current = false;
+    setIsPaused(false);
+    bossRef.current.active = false;
+    setBossUi({ active: false, hp: 0, maxHp: 0, level: 1 });
+    sendGameStatsToGoogleAppsScript(scoreRef.current, currentLevel);
+    setGameState("level_select");
+  };
+
   const startGame = (
     level: Difficulty,
     keepSeed: boolean = false,
@@ -603,11 +665,34 @@ export default function Game() {
     itemsRef.current = [];
     particlesRef.current = [];
     bulletsRef.current = [];
+    enemyBulletsRef.current = [];
     frameCountRef.current = 0;
     scoreRef.current = 0;
     trophiesRef.current = 0;
     speedRef.current = LEVELS[level].baseSpeed;
     portalTimerRef.current = null;
+    isPausedRef.current = false;
+    setIsPaused(false);
+    comboRef.current = { count: 0, timer: 0, maxTimer: 240 };
+    setComboState({ count: 0, timer: 0, multiplier: 1 });
+    bossRef.current = {
+      active: false,
+      entering: false,
+      x: CANVAS_WIDTH + 120,
+      y: CANVAS_HEIGHT / 2 - 48,
+      width: 96,
+      height: 96,
+      vy: 2.2,
+      hp: 12,
+      maxHp: 12,
+      level: 1,
+      attackTimer: 0,
+      hitFlash: 0,
+    };
+    setBossUi({ active: false, hp: 0, maxHp: 0, level: 1 });
+    nextBossScoreRef.current = 2000;
+    bossBannerTimerRef.current = 0;
+    bossWeaponDropTimerRef.current = 0;
     powerupsRef.current = {
       shield: 0,
       boost: 0,
@@ -656,14 +741,63 @@ export default function Game() {
     }
   };
 
+  const defeatBoss = () => {
+    const boss = bossRef.current;
+    if (!boss.active) return;
+    const bossCenterX = boss.x + boss.width / 2;
+    const bossCenterY = boss.y + boss.height / 2;
+    spawnParticles(bossCenterX, bossCenterY, "#f97316", 60);
+    spawnParticles(bossCenterX, bossCenterY, "#fbbf24", 40);
+    playSound("victory");
+    const comboMult = triggerCombo();
+    const baseReward = 1500 * boss.level;
+    const reward = Math.round(
+      baseReward * (powerupsRef.current.doubleScore > 0 ? 2 : 1) * comboMult,
+    );
+    scoreRef.current += reward;
+    trophiesRef.current += 1;
+    setScore(scoreRef.current);
+    // Drop a bonus trophy item where the boss was defeated
+    itemsRef.current.push({
+      id: itemIdCounter.current++,
+      x: Math.min(CANVAS_WIDTH - 40, bossCenterX),
+      y: bossCenterY,
+      radius: 15,
+      type: "trophy",
+    });
+    boss.active = false;
+    enemyBulletsRef.current = [];
+    nextBossScoreRef.current = Math.floor(scoreRef.current / 2000) * 2000 + 2000;
+    setBossUi({ active: false, hp: 0, maxHp: 0, level: boss.level });
+  };
+
   const update = useCallback(() => {
     if (!isPlayingRef.current) return;
+    if (!isPlayingRef.current || isPausedRef.current) return;
 
     const player = playerRef.current;
     const pUps = powerupsRef.current;
     const config = LEVELS[currentLevel];
 
     frameCountRef.current++;
+
+    if (bossBannerTimerRef.current > 0) {
+      bossBannerTimerRef.current--;
+    }
+    // Update Combo timer
+    if (comboRef.current.timer > 0) {
+      comboRef.current.timer--;
+      if (comboRef.current.timer === 0) {
+        comboRef.current.count = 0;
+        setComboState({ count: 0, timer: 0, multiplier: 1 });
+      } else if (frameCountRef.current % 6 === 0) {
+        setComboState({
+          count: comboRef.current.count,
+          timer: comboRef.current.timer,
+          multiplier: getComboMultiplier(comboRef.current.count),
+        });
+      }
+    }
 
     // Check portal survival reward
     if (portalTimerRef.current !== null && frameCountRef.current >= portalTimerRef.current) {
@@ -794,42 +928,118 @@ export default function Game() {
       }
     }
 
-    // Spawn Obstacles (start spawning after grace period)
+    // Boss Spawn Check (Singleplayer, every 2000 points)
     if (
-      !isGracePeriod &&
-      frameCountRef.current %
-        Math.max(
-          15,
-          config.obstacleFrequency - Math.floor(speedRef.current),
-        ) ===
-        0
+      !isMultiplayerRef.current &&
+      !bossRef.current.active &&
+      scoreRef.current >= nextBossScoreRef.current
     ) {
+      const bossLevel = Math.max(1, Math.floor(nextBossScoreRef.current / 2000));
+      const maxHp = 10 + bossLevel * 4;
+      bossRef.current = {
+        active: true,
+        entering: true,
+        x: CANVAS_WIDTH + 100,
+        y: CANVAS_HEIGHT / 2 - 48,
+        width: 96,
+        height: 96,
+        vy: 2 + Math.min(2, bossLevel * 0.3),
+        hp: maxHp,
+        maxHp,
+        level: bossLevel,
+        attackTimer: 45,
+        hitFlash: 0,
+      };
+      bossBannerTimerRef.current = 120;
+      bossWeaponDropTimerRef.current = 60;
+      setBossUi({ active: true, hp: maxHp, maxHp, level: bossLevel });
+    }
+
+    // Spawn Obstacles (start spawning after grace period; reduced rate during Boss fight)
+    const obstacleFreq = Math.max(
+      15,
+      config.obstacleFrequency - Math.floor(speedRef.current),
+    );
+    const shouldSpawnObstacle =
+      !isGracePeriod &&
+      frameCountRef.current % (bossRef.current.active ? obstacleFreq * 2 : obstacleFreq) === 0;
+    if (shouldSpawnObstacle) {
       const typeRand = rngRef.current.next();
-      let type: "top" | "bottom" | "floating" = "floating";
       let width = 40 + rngRef.current.next() * 40;
       let height = 100 + rngRef.current.next() * 150;
       let y = 0;
-
-      if (typeRand < 0.33) {
-        type = "top";
-        y = 0;
-      } else if (typeRand < 0.66) {
-        type = "bottom";
-        y = CANVAS_HEIGHT - height;
-      } else {
-        type = "floating";
-        height = 40 + rngRef.current.next() * 60;
-        y = rngRef.current.next() * (CANVAS_HEIGHT - height);
-      }
-
-      obstaclesRef.current.push({
+      const newObs: Obstacle = {
         id: obstacleIdCounter.current++,
         x: CANVAS_WIDTH,
         y,
         width,
         height,
-        type,
-      });
+        type: "floating",
+      };
+      if (typeRand < 0.24) {
+        newObs.type = "top";
+        newObs.y = 0;
+      } else if (typeRand < 0.48) {
+        newObs.type = "bottom";
+        newObs.y = CANVAS_HEIGHT - height;
+      } else if (typeRand < 0.68) {
+        newObs.type = "floating";
+        newObs.height = 40 + rngRef.current.next() * 60;
+        newObs.y = rngRef.current.next() * (CANVAS_HEIGHT - newObs.height);
+      } else if (typeRand < 0.82) {
+        // Vertically moving pillar
+        newObs.type = "moving";
+        newObs.width = 36 + rngRef.current.next() * 20;
+        newObs.height = 55 + rngRef.current.next() * 45;
+        newObs.minY = 30;
+        newObs.maxY = CANVAS_HEIGHT - newObs.height - 30;
+        newObs.y =
+          newObs.minY +
+          rngRef.current.next() * Math.max(10, newObs.maxY - newObs.minY);
+        newObs.vy =
+          (rngRef.current.next() < 0.5 ? 1 : -1) *
+          (1.8 + rngRef.current.next() * 1.6);
+      } else if (typeRand < 0.92) {
+        // Timed laser gate
+        newObs.type = "laser";
+        newObs.width = 22;
+        newObs.height = CANVAS_HEIGHT;
+        newObs.y = 0;
+        newObs.laserPeriod = 120;
+        newObs.laserTimer = Math.floor(rngRef.current.next() * 45);
+        newObs.laserActive = false;
+      } else {
+        // Homing warning missile from right edge
+        newObs.type = "homing_missile";
+        newObs.x = CANVAS_WIDTH - 42;
+        newObs.width = 44;
+        newObs.height = 18;
+        newObs.y = Math.max(
+          30,
+          Math.min(CANVAS_HEIGHT - 48, player.y + player.height / 2 - 9),
+        );
+        newObs.warningTimer = 75;
+      }
+      obstaclesRef.current.push(newObs);
+    }
+
+    // Guarantee periodic weapon drops during Boss fight
+    if (bossRef.current.active) {
+      if (pUps.weapon <= 60) {
+        bossWeaponDropTimerRef.current--;
+        if (bossWeaponDropTimerRef.current <= 0) {
+          itemsRef.current.push({
+            id: itemIdCounter.current++,
+            x: CANVAS_WIDTH,
+            y: 80 + rngRef.current.next() * (CANVAS_HEIGHT - 160),
+            radius: 15,
+            type: "weapon",
+          });
+          bossWeaponDropTimerRef.current = 210;
+        }
+      } else {
+        bossWeaponDropTimerRef.current = 120;
+      }
     }
 
     // Spawn Items (start spawning after grace period)
@@ -856,34 +1066,175 @@ export default function Game() {
       });
     }
 
+    // Update Boss
+    if (bossRef.current.active) {
+      const boss = bossRef.current;
+      if (boss.hitFlash > 0) boss.hitFlash--;
+      if (boss.entering) {
+        boss.x -= 3.5;
+        if (boss.x <= CANVAS_WIDTH - 140) {
+          boss.x = CANVAS_WIDTH - 140;
+          boss.entering = false;
+        }
+      } else {
+        boss.y += boss.vy;
+        if (boss.y <= 30) {
+          boss.y = 30;
+          boss.vy = Math.abs(boss.vy);
+        } else if (boss.y + boss.height >= CANVAS_HEIGHT - 30) {
+          boss.y = CANVAS_HEIGHT - 30 - boss.height;
+          boss.vy = -Math.abs(boss.vy);
+        }
+        boss.attackTimer--;
+        if (boss.attackTimer <= 0) {
+          const bossCenterY = boss.y + boss.height / 2;
+          const playerCenterY = player.y + player.height / 2;
+          const dx = player.x + player.width / 2 - boss.x;
+          const dy = playerCenterY - bossCenterY;
+          const orbSpeed = 6.5 + Math.min(3, boss.level * 0.5);
+          // Aimed central orb + spread orbs on higher levels
+          const angles = boss.level >= 2 ? [-0.22, 0, 0.22] : [-0.15, 0.15];
+          const baseAngle = Math.atan2(dy, dx);
+          angles.forEach((offset) => {
+            const ang = baseAngle + offset;
+            enemyBulletsRef.current.push({
+              id: enemyBulletIdCounter.current++,
+              x: boss.x,
+              y: bossCenterY,
+              vx: Math.cos(ang) * orbSpeed,
+              vy: Math.sin(ang) * orbSpeed,
+              radius: 8,
+            });
+          });
+          boss.attackTimer = Math.max(45, 85 - boss.level * 8);
+        }
+      }
+      // Player collision with Boss body
+      if (
+        player.x < boss.x + boss.width &&
+        player.x + player.width > boss.x &&
+        player.y < boss.y + boss.height &&
+        player.y + player.height > boss.y
+      ) {
+        if (pUps.boost > 0 || pUps.star > 0) {
+          if (boss.hitFlash === 0) {
+            boss.hp -= 2;
+            boss.hitFlash = 15;
+            spawnParticles(boss.x + boss.width / 2, boss.y + boss.height / 2, "#fbbf24", 20);
+            playSound("explosion");
+            if (boss.hp <= 0) {
+              defeatBoss();
+            } else {
+              setBossUi({ active: true, hp: boss.hp, maxHp: boss.maxHp, level: boss.level });
+            }
+          }
+        } else if (pUps.shield > 0) {
+          pUps.shield = 0;
+          pUps.star = Math.max(pUps.star, 30);
+          setPowerups({ ...pUps });
+          spawnParticles(player.x + player.width / 2, player.y + player.height / 2, "#3b82f6", 30);
+          playSound("explosion");
+        } else {
+          gameOver();
+          return;
+        }
+      }
+    }
+
+    // Update Enemy Bullets (Boss projectiles)
+    for (let i = enemyBulletsRef.current.length - 1; i >= 0; i--) {
+      const eb = enemyBulletsRef.current[i];
+      eb.x += eb.vx;
+      eb.y += eb.vy;
+      const distX = Math.abs(player.x + player.width / 2 - eb.x);
+      const distY = Math.abs(player.y + player.height / 2 - eb.y);
+      if (
+        distX < player.width / 2 + eb.radius &&
+        distY < player.height / 2 + eb.radius
+      ) {
+        if (pUps.shield > 0 || pUps.boost > 0 || pUps.star > 0) {
+          spawnParticles(eb.x, eb.y, "#f43f5e", 15);
+          playSound("explosion");
+          enemyBulletsRef.current.splice(i, 1);
+          if (pUps.shield > 0 && pUps.boost <= 0 && pUps.star <= 0) {
+            pUps.shield = 0;
+            setPowerups({ ...pUps });
+          }
+          continue;
+        } else {
+          gameOver();
+          return;
+        }
+      }
+      if (
+        eb.x < -eb.radius ||
+        eb.x > CANVAS_WIDTH + eb.radius ||
+        eb.y < -eb.radius ||
+        eb.y > CANVAS_HEIGHT + eb.radius
+      ) {
+        enemyBulletsRef.current.splice(i, 1);
+      }
+    }
+
     // Update Bullets
     for (let i = bulletsRef.current.length - 1; i >= 0; i--) {
       const bullet = bulletsRef.current[i];
       bullet.x += bullet.vx;
 
-      // Check bullet collision with obstacles
+      // Check bullet collision with Boss
       let hit = false;
-      for (let j = obstaclesRef.current.length - 1; j >= 0; j--) {
-        const obs = obstaclesRef.current[j];
+      if (bossRef.current.active) {
+        const boss = bossRef.current;
         if (
-          bullet.x < obs.x + obs.width &&
-          bullet.x + bullet.width > obs.x &&
-          bullet.y < obs.y + obs.height &&
-          bullet.y + bullet.height > obs.y
+          bullet.x < boss.x + boss.width &&
+          bullet.x + bullet.width > boss.x &&
+          bullet.y < boss.y + boss.height &&
+          bullet.y + bullet.height > boss.y
         ) {
-          spawnParticles(obs.x, bullet.y, "#ef4444", 15);
+          const dmg = bullet.type === "missile" ? 4 : 1;
+          boss.hp -= dmg;
+          boss.hitFlash = 6;
+          spawnParticles(bullet.x + bullet.width, bullet.y, "#f97316", 12);
           playSound("explosion");
-          obstaclesRef.current.splice(j, 1);
-
-          if (bullet.type === "missile") {
-            scoreRef.current += pUps.doubleScore > 0 ? 400 : 200;
+          if (boss.hp <= 0) {
+            defeatBoss();
           } else {
-            scoreRef.current += pUps.doubleScore > 0 ? 100 : 50;
+            setBossUi({ active: true, hp: boss.hp, maxHp: boss.maxHp, level: boss.level });
           }
-
-          setScore(scoreRef.current);
           hit = true;
-          break;
+        }
+      }
+      // Check bullet collision with obstacles
+      if (!hit) {
+        for (let j = obstaclesRef.current.length - 1; j >= 0; j--) {
+          const obs = obstaclesRef.current[j];
+          // Inactive laser beam lets bullets pass unless hitting top/bottom emitter pods
+          if (
+            obs.type === "laser" &&
+            !obs.laserActive &&
+            bullet.y >= 24 &&
+            bullet.y + bullet.height <= CANVAS_HEIGHT - 24
+          ) {
+            continue;
+          }
+          if (
+            bullet.x < obs.x + obs.width &&
+            bullet.x + bullet.width > obs.x &&
+            bullet.y < obs.y + obs.height &&
+            bullet.y + bullet.height > obs.y
+          ) {
+            spawnParticles(obs.x, bullet.y, "#ef4444", 15);
+            playSound("explosion");
+            obstaclesRef.current.splice(j, 1);
+            const comboMult = triggerCombo();
+            const basePts = bullet.type === "missile" ? 200 : 50;
+            scoreRef.current += Math.round(
+              basePts * (pUps.doubleScore > 0 ? 2 : 1) * comboMult,
+            );
+            setScore(scoreRef.current);
+            hit = true;
+            break;
+          }
         }
       }
 
@@ -897,8 +1248,52 @@ export default function Game() {
       const obs = obstaclesRef.current[i];
       obs.x -= currentSpeed;
 
+      if (obs.type === "moving" && obs.vy !== undefined) {
+        obs.y += obs.vy;
+        if (obs.minY !== undefined && obs.maxY !== undefined) {
+          if (obs.y <= obs.minY) {
+            obs.y = obs.minY;
+            obs.vy = Math.abs(obs.vy);
+          } else if (obs.y + obs.height >= obs.maxY + obs.height) {
+            obs.y = obs.maxY;
+            obs.vy = -Math.abs(obs.vy);
+          }
+        }
+      } else if (obs.type === "laser") {
+        obs.laserTimer = (obs.laserTimer || 0) + 1;
+        const period = obs.laserPeriod || 120;
+        obs.laserTimer = obs.laserTimer % period;
+        obs.laserActive = (obs.laserTimer || 0) >= 85;
+      } else if (obs.type === "homing_missile") {
+        if ((obs.warningTimer || 0) > 0) {
+          obs.warningTimer = (obs.warningTimer || 0) - 1;
+          obs.y +=
+            (player.y + player.height / 2 - (obs.y + obs.height / 2)) * 0.08;
+          obs.y = Math.max(20, Math.min(CANVAS_HEIGHT - 38, obs.y));
+          if (obs.warningTimer === 0) {
+            spawnParticles(obs.x, obs.y, "#f43f5e", 15);
+            playSound("explosion");
+          }
+        } else {
+          obs.x -= Math.max(11, currentSpeed * 1.9);
+          const dx = player.x + player.width / 2 - (obs.x + obs.width / 2);
+          const dy = player.y + player.height / 2 - (obs.y + obs.height / 2);
+          const dist = Math.hypot(dx, dy);
+          if (dist > 0) {
+            const lerp = Math.min(1, (Math.max(11, currentSpeed * 1.9) / dist) * 0.22);
+            obs.y += dy * lerp;
+          }
+          spawnParticles(obs.x + obs.width, obs.y + obs.height / 2, "#f97316", 2);
+        }
+      }
+
+      const inLaserPod =
+        obs.type === "laser" && (player.y < 20 || player.y + player.height > CANVAS_HEIGHT - 20);
+      const isObstacleHazardous =
+        obs.type !== "laser" || obs.laserActive || inLaserPod;
       // Player collision with obstacle
       if (
+        isObstacleHazardous &&
         player.x < obs.x + obs.width &&
         player.x + player.width > obs.x &&
         player.y < obs.y + obs.height &&
@@ -952,7 +1347,10 @@ export default function Game() {
         distY < player.height / 2 + item.radius
       ) {
         if (item.type === "coin") {
-          scoreRef.current += pUps.doubleScore > 0 ? 200 : 100;
+          const comboMult = triggerCombo();
+          scoreRef.current += Math.round(
+            100 * (pUps.doubleScore > 0 ? 2 : 1) * comboMult,
+          );
           spawnParticles(item.x, item.y, "#eab308", 15);
           playSound("coin");
         } else if (item.type === "trophy") {
@@ -1106,6 +1504,9 @@ export default function Game() {
     obstaclesRef.current = [];
     itemsRef.current = [];
     bulletsRef.current = [];
+    enemyBulletsRef.current = [];
+    comboRef.current = { count: 0, timer: 0, maxTimer: 240 };
+    setComboState({ count: 0, timer: 0, multiplier: 1 });
     yHistoryRef.current = [];
   };
 
@@ -1116,6 +1517,10 @@ export default function Game() {
     }
     playSound("crash");
     isPlayingRef.current = false;
+    isPausedRef.current = false;
+    setIsPaused(false);
+    bossRef.current.active = false;
+    setBossUi({ active: false, hp: 0, maxHp: 0, level: 1 });
     setGameState("gameover");
     saveScore(scoreRef.current);
     setHighScore((prev) => Math.max(prev, scoreRef.current));
@@ -1131,6 +1536,10 @@ export default function Game() {
   const victory = () => {
     playSound("victory");
     isPlayingRef.current = false;
+    isPausedRef.current = false;
+    setIsPaused(false);
+    bossRef.current.active = false;
+    setBossUi({ active: false, hp: 0, maxHp: 0, level: 1 });
     setGameState("victory");
     saveScore(scoreRef.current);
     setHighScore((prev) => Math.max(prev, scoreRef.current));
@@ -1253,7 +1662,97 @@ export default function Game() {
 
     // Obstacles
     obstaclesRef.current.forEach((obs) => {
-      if (currentLevel === "dungeon") {
+      ctx.save();
+      if (obs.type === "moving") {
+        ctx.fillStyle = "#06b6d4";
+        ctx.shadowColor = "#06b6d4";
+        ctx.shadowBlur = 10;
+        ctx.fillRect(obs.x, obs.y, obs.width, obs.height);
+        ctx.fillStyle = "#155e75";
+        ctx.fillRect(obs.x + 5, obs.y + 5, obs.width - 10, obs.height - 10);
+        ctx.fillStyle = "#a5f3fc";
+        ctx.font = "bold 20px monospace";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("⇅", obs.x + obs.width / 2, obs.y + obs.height / 2);
+        ctx.textAlign = "left";
+        ctx.textBaseline = "alphabetic";
+      } else if (obs.type === "laser") {
+        // Emitter pods at top and bottom edges
+        ctx.fillStyle = "#f97316";
+        ctx.shadowColor = "#f97316";
+        ctx.shadowBlur = 10;
+        ctx.fillRect(obs.x - 3, 0, obs.width + 6, 20);
+        ctx.fillRect(obs.x - 3, CANVAS_HEIGHT - 20, obs.width + 6, 20);
+        if (obs.laserActive) {
+          const pulse = 0.55 + 0.45 * Math.sin((frameCountRef.current || 0) * 0.35);
+          ctx.save();
+          ctx.globalAlpha = pulse;
+          ctx.fillStyle = "#ef4444";
+          ctx.shadowColor = "#ef4444";
+          ctx.shadowBlur = 20;
+          ctx.fillRect(obs.x, 20, obs.width - 4, CANVAS_HEIGHT - 40);
+          ctx.restore();
+        } else if ((obs.laserTimer || 0) >= 55) {
+          // Telegraph: dashed orange warning line before beam turns on
+          ctx.save();
+          ctx.strokeStyle = "#f97316";
+          ctx.lineWidth = 2;
+          ctx.setLineDash([6, 6]);
+          ctx.strokeRect(obs.x + 2, 20, obs.width - 8, CANVAS_HEIGHT - 40);
+          ctx.restore();
+        }
+      } else if (obs.type === "homing_missile") {
+        const isWarning = (obs.warningTimer || 0) > 0;
+        if (isWarning) {
+          // Flashing warning box while it locks onto the player
+          const flash = Math.floor((frameCountRef.current || 0) / 6) % 2 === 0;
+          ctx.save();
+          ctx.strokeStyle = flash ? "#f43f5e" : "#fbbf24";
+          ctx.lineWidth = 3;
+          ctx.setLineDash([8, 4]);
+          ctx.strokeRect(obs.x - 12, obs.y - 12, obs.width + 24, obs.height + 24);
+          ctx.restore();
+          // Dashed red targeting line from missile to player
+          ctx.save();
+          ctx.strokeStyle = "rgba(244, 63, 94, 0.7)";
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([5, 5]);
+          ctx.beginPath();
+          ctx.moveTo(obs.x, obs.y + obs.height / 2);
+          ctx.lineTo(player.x + player.width, player.y + player.height / 2);
+          ctx.stroke();
+          ctx.restore();
+          // Warning box
+          ctx.fillStyle = flash ? "#f43f5e" : "#fbbf24";
+          ctx.shadowColor = "#f43f5e";
+          ctx.shadowBlur = 12;
+          ctx.fillRect(obs.x, obs.y, obs.width, obs.height);
+          ctx.fillStyle = "#ffffff";
+          ctx.font = "bold 12px monospace";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText("⚠!", obs.x + obs.width / 2, obs.y + obs.height / 2);
+          ctx.textAlign = "left";
+          ctx.textBaseline = "alphabetic";
+        } else {
+          // Rocket shape
+          ctx.fillStyle = "#f43f5e";
+          ctx.shadowColor = "#f43f5e";
+          ctx.shadowBlur = 12;
+          ctx.beginPath();
+          ctx.moveTo(obs.x + obs.width, obs.y + obs.height / 2);
+          ctx.lineTo(obs.x + obs.width * 0.35, obs.y);
+          ctx.lineTo(obs.x, obs.y + obs.height / 2);
+          ctx.lineTo(obs.x + obs.width * 0.35, obs.y + obs.height);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillStyle = "#fbbf24";
+          ctx.beginPath();
+          ctx.arc(obs.x + obs.width * 0.6, obs.y + obs.height / 2, 4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else if (currentLevel === "dungeon") {
         // Dungeon obstacles (e.g., stone pillars or magical barriers)
         ctx.fillStyle = "#4c1d95"; // Deep purple
         ctx.shadowColor = "#6d28d9";
@@ -1278,8 +1777,75 @@ export default function Game() {
         ctx.fillStyle = "#b91c1c";
         ctx.fillRect(obs.x + 5, obs.y + 5, obs.width - 10, obs.height - 10);
       }
-      ctx.shadowBlur = 0;
+      ctx.restore();
     });
+
+    // Enemy Bullets (Boss projectiles)
+    enemyBulletsRef.current.forEach((eb) => {
+      ctx.save();
+      ctx.fillStyle = "#ef4444";
+      ctx.shadowColor = "#ef4444";
+      ctx.shadowBlur = 12;
+      ctx.beginPath();
+      ctx.arc(eb.x, eb.y, eb.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#facc15";
+      ctx.beginPath();
+      ctx.arc(eb.x, eb.y, eb.radius * 0.45, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    });
+
+    // Boss
+    if (bossRef.current.active) {
+      const boss = bossRef.current;
+      ctx.save();
+      // Armored hull
+      ctx.fillStyle = boss.hitFlash > 0 ? "#ffffff" : "#7c2d12";
+      ctx.shadowColor = "#f97316";
+      ctx.shadowBlur = 20;
+      ctx.beginPath();
+      ctx.moveTo(boss.x + 12, boss.y);
+      ctx.lineTo(boss.x + boss.width - 12, boss.y);
+      ctx.lineTo(boss.x + boss.width, boss.y + boss.height / 2);
+      ctx.lineTo(boss.x + boss.width - 12, boss.y + boss.height);
+      ctx.lineTo(boss.x + 12, boss.y + boss.height);
+      ctx.lineTo(boss.x, boss.y + boss.height / 2);
+      ctx.closePath();
+      ctx.fill();
+      // Glowing core
+      ctx.fillStyle = "#fbbf24";
+      ctx.beginPath();
+      ctx.arc(boss.x + boss.width / 2, boss.y + boss.height / 2, 14, 0, Math.PI * 2);
+      ctx.fill();
+      // Eye
+      ctx.fillStyle = "#ef4444";
+      ctx.beginPath();
+      ctx.arc(boss.x + boss.width / 2, boss.y + boss.height / 2, 6, 0, Math.PI * 2);
+      ctx.fill();
+      // Cannon barrels
+      ctx.fillStyle = "#292524";
+      ctx.fillRect(boss.x - 18, boss.y + 12, 20, 8);
+      ctx.fillRect(boss.x - 18, boss.y + boss.height - 20, 20, 8);
+      ctx.fillRect(boss.x - 18, boss.y + boss.height / 2 - 4, 20, 8);
+      ctx.restore();
+    }
+
+    // Boss approaching banner
+    if (bossBannerTimerRef.current > 0) {
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, bossBannerTimerRef.current / 45);
+      ctx.fillStyle = "#f43f5e";
+      ctx.font = "bold 36px monospace";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(
+        `⚠ BOSS LV.${bossRef.current.level} APPROACHING!`,
+        CANVAS_WIDTH / 2,
+        CANVAS_HEIGHT / 2,
+      );
+      ctx.restore();
+    }
 
     // Items
     itemsRef.current.forEach((item) => {
@@ -1571,12 +2137,16 @@ export default function Game() {
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.code === "KeyP" || e.key === "p") && gameState === "playing") {
+        togglePause();
+        return;
+      }
       if (e.code === "Space") {
         e.preventDefault();
         if (gameState === "start") {
           setGameState("level_select");
         } else if (
-          gameState === "playing" ||
+          (gameState === "playing" && !isPausedRef.current) ||
           gameState === "multiplayer_playing"
         ) {
           isThrusting.current = true;
@@ -1590,14 +2160,37 @@ export default function Game() {
       }
     };
 
+    const handleBlur = () => {
+      if (
+        isPlayingRef.current &&
+        !isMultiplayerRef.current &&
+        !isPausedRef.current
+      ) {
+        togglePause();
+      }
+    };
+    const handleVisibilityChange = () => {
+      if (
+        document.hidden &&
+        isPlayingRef.current &&
+        !isMultiplayerRef.current &&
+        !isPausedRef.current
+      ) {
+        togglePause();
+      }
+    };
+
     window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("keyup", handleKeyUp);
-
+    window.addEventListener("blur", handleBlur);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("keyup", handleKeyUp);
+      window.removeEventListener("blur", handleBlur);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
-  }, [gameState]);
+  }, [gameState, togglePause]);
 
   useEffect(() => {
     if (gameState === "leaderboard") {
@@ -1611,7 +2204,10 @@ export default function Game() {
   const handlePointerDown = () => {
     if (gameState === "start") {
       setGameState("level_select");
-    } else if (gameState === "playing" || gameState === "multiplayer_playing") {
+    } else if (
+      (gameState === "playing" && !isPausedRef.current) ||
+      gameState === "multiplayer_playing"
+    ) {
       isThrusting.current = true;
     }
   };
@@ -1682,19 +2278,9 @@ export default function Game() {
               onChange={(e) => {
                 const newName = e.target.value.slice(0, 20);
                 setPlayerName(newName);
-                setAdminAuthError("");
               }}
               onKeyPress={(e) => {
-                if (playerName === "管理員") {
-                  if (e.key === "Enter" && adminPassword) {
-                    if (adminPassword === "skydash") {
-                      setGameState("start");
-                    } else {
-                      setAdminAuthError("密碼錯誤");
-                      setAdminPassword("");
-                    }
-                  }
-                } else if (e.key === "Enter" && playerName.trim()) {
+                if (e.key === "Enter" && playerName.trim()) {
                   setGameState("start");
                 }
               }}
@@ -1704,393 +2290,17 @@ export default function Game() {
               placeholder="Type your name..."
             />
 
-            {playerName === "管理員" && (
-              <div className="w-full flex flex-col gap-3">
-                <input
-                  type="password"
-                  value={adminPassword}
-                  onChange={(e) => {
-                    setAdminPassword(e.target.value);
-                    setAdminAuthError("");
-                  }}
-                  onKeyPress={(e) => {
-                    if (e.key === "Enter" && adminPassword) {
-                      if (adminPassword === "skydash") {
-                        setIsAdmin(true);
-                        setGameState("admin_seed_select");
-                      } else {
-                        setAdminAuthError("密碼錯誤");
-                        setAdminPassword("");
-                      }
-                    }
-                  }}
-                  className="w-full max-w-xs bg-slate-900 border-2 border-slate-700 focus:border-emerald-500 rounded-xl px-6 py-4 text-white text-center text-xl focus:outline-none transition-colors"
-                  placeholder="Enter password..."
-                />
-                {adminAuthError && (
-                  <p className="text-red-400 text-center font-semibold">
-                    {adminAuthError}
-                  </p>
-                )}
-              </div>
-            )}
-
             <button
               onClick={() => {
-                if (playerName === "管理員") {
-                  if (adminPassword) {
-                    if (adminPassword === "skydash") {
-                      setIsAdmin(true);
-                      setGameState("admin_seed_select");
-                    } else {
-                      setAdminAuthError("密碼錯誤");
-                      setAdminPassword("");
-                    }
-                  }
-                } else if (playerName.trim()) {
+                if (playerName.trim()) {
                   setGameState("start");
                 }
               }}
-              disabled={playerName === "管理員" ? !adminPassword : !playerName.trim()}
+              disabled={!playerName.trim()}
               className="w-full max-w-xs bg-emerald-500 hover:bg-emerald-400 disabled:bg-slate-700 disabled:text-slate-500 text-slate-900 font-black text-lg px-6 py-4 rounded-xl transition-all hover:scale-105 disabled:hover:scale-100 cursor-pointer"
             >
               START
             </button>
-          </div>
-        </div>
-      )}
-
-      {/* Admin Seed Select Screen */}
-      {gameState === "admin_seed_select" && (
-        <div className="absolute inset-0 bg-slate-900/95 backdrop-blur-sm flex flex-col items-center justify-center">
-          <div className="flex flex-col items-center gap-6 bg-slate-800/50 p-12 rounded-3xl border border-slate-700 backdrop-blur-md max-w-md">
-            <h1 className="text-4xl font-black text-transparent bg-clip-text bg-gradient-to-br from-emerald-400 to-cyan-500 tracking-tight">
-              ADMIN MODE
-            </h1>
-            <p className="text-lg text-slate-300 font-semibold text-center">
-              Enter World Seed or Leave Empty for Random
-            </p>
-
-            <input
-              type="text"
-              value={adminSeedInput}
-              onChange={(e) => setAdminSeedInput(e.target.value)}
-              onKeyPress={(e) => {
-                if (e.key === "Enter") {
-                  if (adminSeedInput.trim()) {
-                    const seed = parseInt(adminSeedInput, 10);
-                    if (!isNaN(seed)) {
-                      currentSeedRef.current = seed;
-                      rngRef.current = new SeededRandom(seed);
-                      setGameState("admin_map_editor");
-                    }
-                  } else {
-                    setGameState("admin_map_editor");
-                  }
-                }
-              }}
-              autoFocus
-              className="w-full bg-slate-900 border-2 border-slate-700 focus:border-emerald-500 rounded-xl px-6 py-4 text-white text-center text-xl focus:outline-none transition-colors"
-              placeholder="Enter seed number (0-233279) or leave blank..."
-            />
-
-            <div className="flex gap-3 w-full">
-              <button
-                onClick={() => {
-                  if (adminSeedInput.trim()) {
-                    const seed = parseInt(adminSeedInput, 10);
-                    if (!isNaN(seed) && seed >= 0 && seed < 233280) {
-                      currentSeedRef.current = seed;
-                      rngRef.current = new SeededRandom(seed);
-                      setGameState("admin_map_editor");
-                    }
-                  } else {
-                    setGameState("admin_map_editor");
-                  }
-                }}
-                className="flex-1 bg-emerald-500 hover:bg-emerald-400 text-slate-900 font-black text-lg px-6 py-4 rounded-xl transition-all hover:scale-105 cursor-pointer"
-              >
-                CONTINUE
-              </button>
-              <button
-                onClick={() => {
-                  setGameState("name_input");
-                  setAdminSeedInput("");
-                  setIsAdmin(false);
-                }}
-                className="flex-1 bg-slate-700 hover:bg-slate-600 text-white font-black text-lg px-6 py-4 rounded-xl transition-all hover:scale-105 cursor-pointer"
-              >
-                BACK
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Admin Map Editor - Visual Editor Mode */}
-      {gameState === "admin_map_editor" && editMode && (
-        <div className="absolute inset-0 bg-slate-950 flex flex-col z-50">
-          {/* Header */}
-          <div className="bg-slate-900 border-b border-slate-700 p-4 flex justify-between items-center">
-            <h2 className="text-xl font-black text-emerald-400">
-              地圖編輯器 - {editMode === 'place-item' ? '放置物品' : '放置障礙'}
-            </h2>
-            <button
-              onClick={() => {
-                setEditMode(null);
-              }}
-              className="bg-red-600 hover:bg-red-500 text-white px-6 py-2 rounded-lg font-bold text-lg transition-all hover:scale-105 flex items-center gap-2"
-            >
-              <X className="w-5 h-5" />
-              <span>返回 (BACK)</span>
-            </button>
-          </div>
-
-          {/* Canvas Area */}
-          <div className="relative flex-1">
-            {/* Static Canvas for visual reference */}
-            <canvas
-              width={CANVAS_WIDTH}
-              height={CANVAS_HEIGHT}
-              className="w-full h-full block bg-slate-800"
-            />
-
-            {/* Overlay Grid and Elements */}
-            <div className="absolute inset-0 pointer-events-none">
-              {/* Grid */}
-              <svg className="w-full h-full opacity-20">
-                <defs>
-                  <pattern id="grid" width="50" height="50" patternUnits="userSpaceOnUse">
-                    <path d="M 50 0 L 0 0 0 50" fill="none" stroke="white" strokeWidth="1"/>
-                  </pattern>
-                </defs>
-                <rect width="100%" height="100%" fill="url(#grid)" />
-              </svg>
-
-              {/* Placed Elements */}
-              {customMapElements.map((elem) => (
-                <div
-                  key={elem.id}
-                  className={`absolute w-8 h-8 rounded cursor-pointer transition-all ${
-                    selectedElement === elem.id ? 'ring-2 ring-yellow-400 scale-125' : ''
-                  } ${elem.type === 'item' ? 'bg-emerald-500' : 'bg-orange-500'}`}
-                  style={{
-                    left: `${(elem.x / CANVAS_WIDTH) * 100}%`,
-                    top: `${(elem.y / CANVAS_HEIGHT) * 100}%`,
-                    transform: 'translate(-50%, -50%)',
-                    pointerEvents: 'auto'
-                  }}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setSelectedElement(elem.id);
-                  }}
-                  title={elem.type === 'item' ? elem.itemType : elem.obstacleType}
-                />
-              ))}
-            </div>
-
-            {/* Click to Place Overlay */}
-            <div
-              className="absolute inset-0 cursor-crosshair"
-              onClick={(e) => {
-                const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-                const x = ((e.clientX - rect.left) / rect.width) * CANVAS_WIDTH;
-                const y = ((e.clientY - rect.top) / rect.height) * CANVAS_HEIGHT;
-
-                if (editMode === 'place-item') {
-                  setCustomMapElements([...customMapElements, {
-                    type: 'item',
-                    itemType: 'shield',
-                    x,
-                    y,
-                    id: `item-${Date.now()}`
-                  }]);
-                } else if (editMode === 'place-obstacle') {
-                  setCustomMapElements([...customMapElements, {
-                    type: 'obstacle',
-                    obstacleType: 'floating',
-                    x,
-                    y,
-                    id: `obstacle-${Date.now()}`
-                  }]);
-                }
-              }}
-            />
-          </div>
-
-          {/* Control Panel */}
-          <div className="bg-slate-900 border-t border-slate-700 p-4 flex justify-between items-center">
-            <div className="text-slate-300 flex gap-6">
-              <span>
-                模式: <span className="text-emerald-400 font-bold">{editMode === 'place-item' ? '放置物品' : '放置障礙'}</span>
-              </span>
-              <span>
-                已選: <span className="text-yellow-400 font-bold">{selectedElement ? '1' : '0'}</span>
-              </span>
-              <span>
-                總數: <span className="text-cyan-400 font-bold">{customMapElements.length}</span>
-              </span>
-            </div>
-            <div className="flex gap-2">
-              {selectedElement && (
-                <button
-                  onClick={() => {
-                    setCustomMapElements(customMapElements.filter(e => e.id !== selectedElement));
-                    setSelectedElement(null);
-                  }}
-                  className="bg-red-600 hover:bg-red-500 text-white px-6 py-2 rounded-lg font-bold transition-all hover:scale-105"
-                >
-                  刪除選中
-                </button>
-              )}
-              <button
-                onClick={() => setCustomMapElements([])}
-                className="bg-orange-600 hover:bg-orange-500 text-white px-6 py-2 rounded-lg font-bold transition-all hover:scale-105"
-              >
-                清空全部
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Admin Map Editor - Configuration Screen */}
-      {gameState === "admin_map_editor" && !editMode && (
-        <div className="absolute inset-0 bg-slate-900/95 backdrop-blur-sm flex flex-col items-center justify-center p-4">
-          <div className="flex flex-col items-center gap-6 bg-slate-800/50 p-12 rounded-3xl border border-slate-700 backdrop-blur-md max-w-2xl">
-            <h1 className="text-4xl font-black text-transparent bg-clip-text bg-gradient-to-br from-emerald-400 to-cyan-500 tracking-tight">
-              MAP EDITOR
-            </h1>
-
-            <div className="w-full space-y-6">
-              {/* Density Configuration */}
-              <div className="space-y-3">
-                <label className="text-slate-300 font-semibold">物品密度 (Item Density)</label>
-                <div className="flex items-center gap-4">
-                  <input
-                    type="range"
-                    min="0.1"
-                    max="3"
-                    step="0.1"
-                    value={adminMapDensity}
-                    onChange={(e) => setAdminMapDensity(parseFloat(e.target.value))}
-                    className="flex-1"
-                  />
-                  <span className="text-white font-mono text-lg w-12">{adminMapDensity.toFixed(1)}x</span>
-                </div>
-              </div>
-
-              {/* Seed Configuration */}
-              <div className="space-y-3">
-                <label className="text-slate-300 font-semibold">地圖種子 (Map Seed)</label>
-                <input
-                  type="text"
-                  value={adminMapSeed}
-                  onChange={(e) => setAdminMapSeed(e.target.value)}
-                  className="w-full bg-slate-900 border-2 border-slate-700 focus:border-emerald-500 rounded-xl px-4 py-3 text-white focus:outline-none transition-colors"
-                  placeholder="Optional: leave blank for current seed"
-                />
-              </div>
-
-              {/* Element Count */}
-              <div className="bg-slate-700/50 rounded-xl p-4">
-                <p className="text-slate-300 text-sm">
-                  已放置元素：<span className="text-emerald-400 font-bold">{customMapElements.length}</span>
-                </p>
-              </div>
-
-              {/* Buttons */}
-              <div className="grid grid-cols-2 gap-3">
-                <button
-                  onClick={() => {
-                    // Generate random items based on density
-                    const rng = new SeededRandom(currentSeedRef.current);
-                    const newElements = [];
-                    const itemCount = Math.floor(20 * adminMapDensity);
-                    const itemTypes: Array<string> = ['shield', 'boost', 'double_score', 'weapon', 'star', 'slow', 'missile', 'portal', 'trophy'];
-
-                    for (let i = 0; i < itemCount; i++) {
-                      newElements.push({
-                        type: 'item' as const,
-                        itemType: itemTypes[Math.floor(rng.random() * itemTypes.length)],
-                        x: Math.floor(rng.random() * (CANVAS_WIDTH - 100)) + 50,
-                        y: Math.floor(rng.random() * (CANVAS_HEIGHT - 100)) + 50,
-                        id: `item-${i}`
-                      });
-                    }
-
-                    // Generate obstacles based on density
-                    const obstacleCount = Math.floor(15 * adminMapDensity);
-                    const obstacleTypes: Array<'top' | 'bottom' | 'floating'> = ['top', 'bottom', 'floating'];
-
-                    for (let i = 0; i < obstacleCount; i++) {
-                      newElements.push({
-                        type: 'obstacle' as const,
-                        obstacleType: obstacleTypes[Math.floor(rng.random() * obstacleTypes.length)],
-                        x: Math.floor(rng.random() * (CANVAS_WIDTH - 100)) + 50,
-                        y: Math.floor(rng.random() * (CANVAS_HEIGHT - 100)) + 50,
-                        id: `obstacle-${i}`
-                      });
-                    }
-
-                    setCustomMapElements(newElements);
-                  }}
-                  className="bg-cyan-500 hover:bg-cyan-400 text-slate-900 font-black py-3 rounded-xl transition-all hover:scale-105 cursor-pointer"
-                >
-                  自動生成 (Auto Generate)
-                </button>
-                <button
-                  onClick={() => {
-                    setCustomMapElements([]);
-                  }}
-                  className="bg-red-600 hover:bg-red-500 text-white font-black py-3 rounded-xl transition-all hover:scale-105 cursor-pointer"
-                >
-                  清空 (Clear)
-                </button>
-                <button
-                  onClick={() => {
-                    setEditMode('place-item');
-                  }}
-                  className="bg-emerald-500 hover:bg-emerald-400 text-slate-900 font-black py-3 rounded-xl transition-all hover:scale-105 cursor-pointer"
-                >
-                  放置物品 (Place Items)
-                </button>
-                <button
-                  onClick={() => {
-                    setEditMode('place-obstacle');
-                  }}
-                  className="bg-orange-500 hover:bg-orange-400 text-slate-900 font-black py-3 rounded-xl transition-all hover:scale-105 cursor-pointer"
-                >
-                  放置障礙 (Place Obstacles)
-                </button>
-              </div>
-
-              {/* Navigation */}
-              <div className="flex gap-3">
-                <button
-                  onClick={() => {
-                    setGameState("level_select");
-                    setCustomMapElements([]);
-                    setAdminMapDensity(1);
-                    setAdminMapSeed("");
-                  }}
-                  className="flex-1 bg-emerald-500 hover:bg-emerald-400 text-slate-900 font-black py-3 rounded-xl transition-all hover:scale-105 cursor-pointer"
-                >
-                  開始遊戲 (Start Game)
-                </button>
-                <button
-                  onClick={() => {
-                    setGameState("admin_seed_select");
-                    setCustomMapElements([]);
-                    setAdminMapDensity(1);
-                    setAdminMapSeed("");
-                  }}
-                  className="flex-1 bg-slate-700 hover:bg-slate-600 text-white font-black py-3 rounded-xl transition-all hover:scale-105 cursor-pointer"
-                >
-                  返回 (Back)
-                </button>
-              </div>
-            </div>
           </div>
         </div>
       )}
@@ -2100,11 +2310,32 @@ export default function Game() {
         <div className="absolute top-0 left-0 w-full p-6 flex flex-col gap-4 pointer-events-none">
           <div className="flex justify-between items-start">
             <div className="flex flex-col gap-2">
-              <div className="bg-slate-800/80 backdrop-blur px-4 py-2 rounded-lg border border-slate-700 flex items-center gap-3">
-                <Trophy className={`w-5 h-5 ${currentRank.color}`} />
-                <span className="text-white font-mono text-xl font-bold">
-                  {score}
-                </span>
+              <div className="flex items-center gap-2">
+                <div className="bg-slate-800/80 backdrop-blur px-4 py-2 rounded-lg border border-slate-700 flex items-center gap-3">
+                  <Trophy className={`w-5 h-5 ${currentRank.color}`} />
+                  <span className="text-white font-mono text-xl font-bold">
+                    {score}
+                  </span>
+                </div>
+                {comboState.count >= 2 && (
+                  <div className="bg-slate-800/80 backdrop-blur px-3 py-2 rounded-lg border border-amber-500/50 flex flex-col items-start gap-1">
+                    <div className="flex items-center gap-1.5">
+                      <Flame className="w-4 h-4 text-amber-400" />
+                      <span className="text-amber-400 font-mono text-sm font-bold">
+                        COMBO x{comboState.count}
+                      </span>
+                      <span className="text-white bg-amber-500/20 text-amber-300 text-xs font-mono font-bold px-2 py-0.5 rounded">
+                        {comboState.multiplier.toFixed(1)}x
+                      </span>
+                    </div>
+                    <div className="w-full h-1 bg-slate-700 rounded overflow-hidden">
+                      <div
+                        className="h-full bg-amber-400 transition-none"
+                        style={{ width: `${(comboState.timer / 240) * 100}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
               <div className="flex gap-2">
                 <div className="bg-slate-800/50 backdrop-blur px-3 py-1 rounded-lg border border-slate-700/50 flex items-center gap-2">
@@ -2147,17 +2378,33 @@ export default function Game() {
             </div>
 
             <div className="flex flex-col gap-2 items-end">
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  sendGameStatsToGoogleAppsScript(scoreRef.current, currentLevel);
-                  setGameState("level_select");
-                }}
-                className="bg-red-600/80 hover:bg-red-500 text-white px-4 py-2 rounded-lg font-bold transition-all cursor-pointer pointer-events-auto flex items-center gap-2"
-              >
-                <X className="w-4 h-4" />
-                <span>EXIT</span>
-              </button>
+              <div className="flex gap-2">
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    togglePause();
+                  }}
+                  className="bg-slate-700/80 hover:bg-slate-600 text-white px-4 py-2 rounded-lg font-bold transition-all cursor-pointer pointer-events-auto flex items-center gap-2"
+                  title="暫停 / 繼續 (P)"
+                >
+                  {isPaused ? (
+                    <Play className="w-4 h-4" />
+                  ) : (
+                    <Pause className="w-4 h-4" />
+                  )}
+                  <span>{isPaused ? "RESUME" : "PAUSE"}</span>
+                </button>
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    exitSinglePlayerGame();
+                  }}
+                  className="bg-red-600/80 hover:bg-red-500 text-white px-4 py-2 rounded-lg font-bold transition-all cursor-pointer pointer-events-auto flex items-center gap-2"
+                >
+                  <X className="w-4 h-4" />
+                  <span>EXIT</span>
+                </button>
+              </div>
               <div className="flex gap-2 flex-wrap justify-end">
                 {powerups.shield > 0 && (
                   <div className="px-3 py-2 rounded-lg border flex items-center gap-2 shield-active">
@@ -2226,6 +2473,41 @@ export default function Game() {
               />
             </div>
           </div>
+          {/* Boss HP Bar */}
+          {bossUi.active && (
+            <div className="w-full max-w-md mx-auto flex flex-col gap-1">
+              <div className="flex justify-between text-xs font-mono font-bold">
+                <span className="text-orange-400">BOSS LV.{bossUi.level}</span>
+                <span className="text-orange-300">
+                  {bossUi.hp} / {bossUi.maxHp}
+                </span>
+              </div>
+              <div className="w-full bg-slate-800/80 backdrop-blur rounded-full h-4 border border-orange-500/50 overflow-hidden relative">
+                <div
+                  className="h-full bg-gradient-to-r from-red-600 to-orange-500 transition-all duration-150"
+                  style={{ width: `${Math.max(0, (bossUi.hp / bossUi.maxHp) * 100)}%` }}
+                />
+              </div>
+            </div>
+          )}
+          {/* Pause Overlay */}
+          {isPaused && (
+            <div className="absolute inset-0 bg-slate-900/70 backdrop-blur-sm flex flex-col items-center justify-center pointer-events-auto z-50">
+              <h2 className="text-5xl font-black text-white mb-4 tracking-tight">
+                PAUSED
+              </h2>
+              <p className="text-slate-300 text-lg mb-8">
+                按 P 或點擊按鈕繼續遊戲
+              </p>
+              <button
+                onClick={togglePause}
+                className="bg-emerald-500 hover:bg-emerald-400 text-slate-900 font-black text-xl px-8 py-4 rounded-xl transition-all hover:scale-105 cursor-pointer flex items-center gap-2"
+              >
+                <Play className="w-5 h-5" />
+                繼續遊戲
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -2323,7 +2605,8 @@ export default function Game() {
                       <li>
                         <strong>電腦版：</strong>按住{" "}
                         <code>空白鍵 (Space)</code> 或 <code>滑鼠左鍵</code>{" "}
-                        讓飛船上升，放開則會依重力下降。
+                        讓飛船上升，放開則會依重力下降。按{" "}
+                        <code>P 鍵</code> 可暫停／繼續遊戲。
                       </li>
                       <li>
                         <strong>手機/平板版：</strong>
@@ -2334,10 +2617,11 @@ export default function Game() {
 
                   <section>
                     <h3 className="text-xl font-bold text-emerald-400 mb-2">
-                      遊戲目標
+                      遊戲目標與新機制
                     </h3>
                     <p>
-                      避開所有紅色的障礙物，盡可能飛得更遠來獲得高分！碰到障礙物遊戲就會結束。
+                      避開所有紅色的障礙物，盡可能飛得更遠來獲得高分！碰到障礙物遊戲就會結束。連續吃金幣或擊碎障礙物可以累積連擊（Combo），連擊越高分數倍率越高；每
+                      2000 分會出現一隻 Boss，擊敗 Boss 可獲得大量分數與獎勵。
                     </p>
                   </section>
 
@@ -2378,8 +2662,8 @@ export default function Game() {
                           <Crosshair className="w-4 h-4 text-green-400" />
                         </div>
                         <div>
-                          <strong>武器 (Weapon)：</strong> 獲得發射子彈的能力 10
-                          秒，可擊碎前方障礙物。
+                          <strong>武器 (Weapon)：</strong> 獲得發射子彈的能力 8
+                          秒，可擊碎前方障礙物或攻擊 Boss。
                         </div>
                       </li>
                       <li className="flex items-center gap-3">
