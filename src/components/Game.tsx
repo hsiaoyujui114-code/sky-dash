@@ -161,6 +161,7 @@ export default function Game() {
     hitFlash: 0,
   });
   const nextBossScoreRef = useRef(2000);
+  const nextLaserScoreRef = useRef(3000);
   const bossBannerTimerRef = useRef(0);
   const bossWeaponDropTimerRef = useRef(0);
 
@@ -691,6 +692,7 @@ export default function Game() {
     };
     setBossUi({ active: false, hp: 0, maxHp: 0, level: 1 });
     nextBossScoreRef.current = 2000;
+    nextLaserScoreRef.current = 3000;
     bossBannerTimerRef.current = 0;
     bossWeaponDropTimerRef.current = 0;
     powerupsRef.current = {
@@ -928,9 +930,15 @@ export default function Game() {
       }
     }
 
-    // Boss Spawn Check (Singleplayer, every 2000 points)
+    // Boss Spawn Check (Singleplayer, every 2000 points, Hard+ only)
+    // 只有困難(Hard)、專家(Expert)、瘋狂(Insane)才有 Boss；簡單、普通、地城沒有
+    const isBossLevel =
+      currentLevel === "hard" ||
+      currentLevel === "expert" ||
+      currentLevel === "insane";
     if (
       !isMultiplayerRef.current &&
+      isBossLevel &&
       !bossRef.current.active &&
       scoreRef.current >= nextBossScoreRef.current
     ) {
@@ -953,6 +961,27 @@ export default function Game() {
       bossBannerTimerRef.current = 120;
       bossWeaponDropTimerRef.current = 60;
       setBossUi({ active: true, hp: maxHp, maxHp, level: bossLevel });
+    }
+
+    // Laser gate: one every 3000 points (3000, 6000, 9000, ...)
+    // 不再隨機出現，改成每 3000 分固定來一道
+    if (
+      !isGracePeriod &&
+      scoreRef.current >= nextLaserScoreRef.current
+    ) {
+      obstaclesRef.current.push({
+        id: obstacleIdCounter.current++,
+        x: CANVAS_WIDTH,
+        y: 0,
+        width: 22,
+        height: CANVAS_HEIGHT,
+        type: "laser",
+        laserPeriod: 120,
+        laserTimer: Math.floor(rngRef.current.next() * 45),
+        laserActive: false,
+      });
+      nextLaserScoreRef.current =
+        Math.floor(scoreRef.current / 3000) * 3000 + 3000;
     }
 
     // Spawn Obstacles (start spawning after grace period; reduced rate during Boss fight)
@@ -986,28 +1015,26 @@ export default function Game() {
         newObs.type = "floating";
         newObs.height = 40 + rngRef.current.next() * 60;
         newObs.y = rngRef.current.next() * (CANVAS_HEIGHT - newObs.height);
-      } else if (typeRand < 0.82) {
-        // Vertically moving pillar
-        newObs.type = "moving";
-        newObs.width = 36 + rngRef.current.next() * 20;
-        newObs.height = 55 + rngRef.current.next() * 45;
-        newObs.minY = 30;
-        newObs.maxY = CANVAS_HEIGHT - newObs.height - 30;
-        newObs.y =
-          newObs.minY +
-          rngRef.current.next() * Math.max(10, newObs.maxY - newObs.minY);
-        newObs.vy =
-          (rngRef.current.next() < 0.5 ? 1 : -1) *
-          (1.8 + rngRef.current.next() * 1.6);
-      } else if (typeRand < 0.92) {
-        // Timed laser gate
-        newObs.type = "laser";
-        newObs.width = 22;
-        newObs.height = CANVAS_HEIGHT;
-        newObs.y = 0;
-        newObs.laserPeriod = 120;
-        newObs.laserTimer = Math.floor(rngRef.current.next() * 45);
-        newObs.laserActive = false;
+      } else if (typeRand < 0.84) {
+        // Vertically moving pillar: only from 1500 points
+        // 1500 分之前先用一般浮動障礙代替，不會一開場就出現
+        if (scoreRef.current >= 1500) {
+          newObs.type = "moving";
+          newObs.width = 36 + rngRef.current.next() * 20;
+          newObs.height = 55 + rngRef.current.next() * 45;
+          newObs.minY = 30;
+          newObs.maxY = CANVAS_HEIGHT - newObs.height - 30;
+          newObs.y =
+            newObs.minY +
+            rngRef.current.next() * Math.max(10, newObs.maxY - newObs.minY);
+          newObs.vy =
+            (rngRef.current.next() < 0.5 ? 1 : -1) *
+            (1.8 + rngRef.current.next() * 1.6);
+        } else {
+          newObs.type = "floating";
+          newObs.height = 40 + rngRef.current.next() * 60;
+          newObs.y = rngRef.current.next() * (CANVAS_HEIGHT - newObs.height);
+        }
       } else {
         // Homing warning missile from right edge
         newObs.type = "homing_missile";
@@ -2620,8 +2647,10 @@ export default function Game() {
                       遊戲目標與新機制
                     </h3>
                     <p>
-                      避開所有紅色的障礙物，盡可能飛得更遠來獲得高分！碰到障礙物遊戲就會結束。連續吃金幣或擊碎障礙物可以累積連擊（Combo），連擊越高分數倍率越高；每
-                      2000 分會出現一隻 Boss，擊敗 Boss 可獲得大量分數與獎勵。
+                      避開所有紅色的障礙物，盡可能飛得更遠來獲得高分！碰到障礙物遊戲就會結束。連續吃金幣或擊碎障礙物可以累積連擊（Combo），連擊越高分數倍率越高；只有困難(Hard)以上的關卡才會出現
+                      Boss，每 2000 分一隻，擊敗 Boss
+                      可獲得大量分數與獎勵。雷射門每 3000 分來一道，移動柱要
+                      1500 分之後才會出現。
                     </p>
                   </section>
 
@@ -2927,6 +2956,10 @@ export default function Game() {
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 w-full max-w-2xl">
               {(Object.keys(LEVELS) as Difficulty[]).map((levelKey) => {
                 const level = LEVELS[levelKey];
+                const hasBoss =
+                  levelKey === "hard" ||
+                  levelKey === "expert" ||
+                  levelKey === "insane";
                 return (
                   <button
                     key={level.id}
@@ -2944,6 +2977,7 @@ export default function Game() {
                     </div>
                     <div className="text-slate-400 text-sm text-left">
                       Speed: {level.baseSpeed}x <br />
+                      Boss: {hasBoss ? "有" : "無"} <br />
                       Endless Mode
                     </div>
                   </button>
