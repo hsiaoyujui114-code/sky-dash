@@ -1,4 +1,4 @@
-export type GameState = 'name_input' | 'start' | 'playing' | 'gameover' | 'victory' | 'history' | 'level_select' | 'ship_select' | 'multiplayer_lobby' | 'multiplayer_playing' | 'multiplayer_gameover' | 'leaderboard' | 'admin_seed_select' | 'admin_map_editor';
+export type GameState = 'name_input' | 'start' | 'playing' | 'gameover' | 'victory' | 'history' | 'level_select' | 'ship_select' | 'multiplayer_lobby' | 'multiplayer_playing' | 'multiplayer_gameover' | 'leaderboard';
 export type ItemType = 'coin' | 'shield' | 'boost' | 'double_score' | 'weapon' | 'star' | 'slow' | 'missile' | 'portal' | 'trophy';
 export type Difficulty = 'easy' | 'medium' | 'hard' | 'expert' | 'insane' | 'dungeon';
 export type ShipType = 'classic' | 'stealth' | 'saucer' | 'blocky' | 'fighter' | 'shuttle' | 'cruiser';
@@ -28,13 +28,46 @@ export interface Player {
   vy: number;
 }
 
+export type ObstacleType = 'top' | 'bottom' | 'floating' | 'moving' | 'laser' | 'homing_missile';
+
 export interface Obstacle {
   id: number;
   x: number;
   y: number;
   width: number;
   height: number;
-  type: 'top' | 'bottom' | 'floating';
+  type: ObstacleType;
+  vy?: number;
+  minY?: number;
+  maxY?: number;
+  laserPeriod?: number;
+  laserTimer?: number;
+  laserActive?: boolean;
+  warningTimer?: number;
+}
+
+export interface EnemyBullet {
+  id: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+}
+
+export interface Boss {
+  active: boolean;
+  entering: boolean;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  vy: number;
+  hp: number;
+  maxHp: number;
+  level: number;
+  attackTimer: number;
+  hitFlash: number;
 }
 
 export interface Item {
