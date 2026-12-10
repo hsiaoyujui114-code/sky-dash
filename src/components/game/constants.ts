@@ -255,5 +255,239 @@ export const SHIPS: Record<ShipType, ShipConfig> = {
         ctx.stroke();
       }
     }
+  },
+  needle: {
+    id: 'needle',
+    name: 'Needle Dart',
+    baseColor: '#22d3ee',
+    width: 56,
+    height: 14,
+    draw: (ctx, w, h, color, thrusting, boost) => {
+      // Slender needle: very long, very thin dart, nose to the right
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(w / 2, 0);
+      ctx.lineTo(-w / 2, h / 2);
+      ctx.lineTo(-w / 4, 0);
+      ctx.lineTo(-w / 2, -h / 2);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(255,255,255,0.7)';
+      ctx.beginPath();
+      ctx.ellipse(w / 6, 0, w / 8, h / 8, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (thrusting || boost) {
+        ctx.fillStyle = boost ? '#38bdf8' : '#f97316';
+        ctx.beginPath();
+        const flameLength = boost ? 30 : 18;
+        ctx.moveTo(-w / 2 + 4, 0);
+        ctx.lineTo(-w / 2 - Math.random() * flameLength - 5, 0);
+        ctx.lineTo(-w / 2 + 4, 3);
+        ctx.moveTo(-w / 2 + 4, 0);
+        ctx.lineTo(-w / 2 - Math.random() * flameLength - 5, 0);
+        ctx.lineTo(-w / 2 + 4, -3);
+        ctx.stroke();
+      }
+    }
+  },
+  rocket: {
+    id: 'rocket',
+    name: 'Rocket',
+    baseColor: '#f97316',
+    width: 42,
+    height: 44,
+    draw: (ctx, w, h, color, thrusting, boost) => {
+      // Traditional rocket pointing right: nose cone, cylinder body, top/bottom fins
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(w / 4, -h / 4);
+      ctx.lineTo(w / 2, 0);
+      ctx.lineTo(w / 4, h / 4);
+      ctx.lineTo(-w / 2, h / 4);
+      ctx.lineTo(-w / 2, -h / 4);
+      ctx.closePath();
+      ctx.fill();
+
+      // Fins at the rear, top and bottom
+      ctx.beginPath();
+      ctx.moveTo(-w / 2, -h / 4);
+      ctx.lineTo(-w / 2 - 8, -h / 2);
+      ctx.lineTo(-w / 6, -h / 4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(-w / 2, h / 4);
+      ctx.lineTo(-w / 2 - 8, h / 2);
+      ctx.lineTo(-w / 6, h / 4);
+      ctx.closePath();
+      ctx.fill();
+
+      // Round window
+      ctx.fillStyle = '#fff';
+      ctx.beginPath();
+      ctx.arc(0, 0, 5, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (thrusting || boost) {
+        ctx.fillStyle = boost ? '#38bdf8' : '#f97316';
+        ctx.beginPath();
+        const flameLength = boost ? 28 : 16;
+        ctx.moveTo(-w / 2, 0);
+        ctx.lineTo(-w / 2 - Math.random() * flameLength - 5, 0);
+        ctx.lineTo(-w / 2, 4);
+        ctx.moveTo(-w / 2, 0);
+        ctx.lineTo(-w / 2 - Math.random() * flameLength - 5, 0);
+        ctx.lineTo(-w / 2, -4);
+        ctx.stroke();
+      }
+    }
+  },
+  batwing: {
+    id: 'batwing',
+    name: 'Bat Wing',
+    baseColor: '#8b5cf6',
+    width: 50,
+    height: 36,
+    draw: (ctx, w, h, color, thrusting, boost) => {
+      // Bat wings: wide swept wings with scalloped trailing edges, small body dart
+      ctx.fillStyle = color;
+      // Top wing
+      ctx.beginPath();
+      ctx.moveTo(w / 4, -h / 8);
+      ctx.quadraticCurveTo(0, -h / 2, -w / 2, -h / 2);
+      ctx.quadraticCurveTo(-w / 3, -h / 4, -w / 6, -h / 4);
+      ctx.quadraticCurveTo(-w / 4, -h / 8, 0, -h / 8);
+      ctx.closePath();
+      ctx.fill();
+      // Bottom wing (mirror)
+      ctx.beginPath();
+      ctx.moveTo(w / 4, h / 8);
+      ctx.quadraticCurveTo(0, h / 2, -w / 2, h / 2);
+      ctx.quadraticCurveTo(-w / 3, h / 4, -w / 6, h / 4);
+      ctx.quadraticCurveTo(-w / 4, h / 8, 0, h / 8);
+      ctx.closePath();
+      ctx.fill();
+      // Central body dart
+      ctx.beginPath();
+      ctx.moveTo(w / 2, 0);
+      ctx.lineTo(-w / 4, h / 6);
+      ctx.lineTo(-w / 8, 0);
+      ctx.lineTo(-w / 4, -h / 6);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(255,255,255,0.6)';
+      ctx.beginPath();
+      ctx.ellipse(w / 6, 0, 3, 2, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (thrusting || boost) {
+        ctx.fillStyle = boost ? '#38bdf8' : '#f97316';
+        ctx.beginPath();
+        const flameLength = boost ? 26 : 15;
+        ctx.moveTo(-w / 4, 0);
+        ctx.lineTo(-w / 4 - Math.random() * flameLength - 5, 0);
+        ctx.lineTo(-w / 4, 4);
+        ctx.moveTo(-w / 4, 0);
+        ctx.lineTo(-w / 4 - Math.random() * flameLength - 5, 0);
+        ctx.lineTo(-w / 4, -4);
+        ctx.stroke();
+      }
+    }
+  },
+  gem: {
+    id: 'gem',
+    name: 'Crystal Gem',
+    baseColor: '#84cc16',
+    width: 36,
+    height: 36,
+    draw: (ctx, w, h, color, thrusting, boost) => {
+      // Diamond / gemstone: rhombus with facet lines, nose to the right
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(w / 2, 0);
+      ctx.lineTo(0, h / 2);
+      ctx.lineTo(-w / 2, 0);
+      ctx.lineTo(0, -h / 2);
+      ctx.closePath();
+      ctx.fill();
+
+      // Facet lines
+      ctx.strokeStyle = 'rgba(255,255,255,0.6)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(0, -h / 2);
+      ctx.lineTo(0, h / 2);
+      ctx.moveTo(-w / 2, 0);
+      ctx.lineTo(w / 2, 0);
+      ctx.stroke();
+
+      // Bright facet near the nose
+      ctx.fillStyle = 'rgba(255,255,255,0.75)';
+      ctx.beginPath();
+      ctx.moveTo(w / 2, 0);
+      ctx.lineTo(0, -h / 4);
+      ctx.lineTo(0, h / 4);
+      ctx.closePath();
+      ctx.fill();
+
+      if (thrusting || boost) {
+        ctx.fillStyle = boost ? '#38bdf8' : '#f97316';
+        ctx.beginPath();
+        const flameLength = boost ? 22 : 12;
+        ctx.moveTo(-w / 2, 0);
+        ctx.lineTo(-w / 2 - Math.random() * flameLength - 5, 0);
+        ctx.lineTo(-w / 2, 4);
+        ctx.moveTo(-w / 2, 0);
+        ctx.lineTo(-w / 2 - Math.random() * flameLength - 5, 0);
+        ctx.lineTo(-w / 2, -4);
+        ctx.stroke();
+      }
+    }
+  },
+  ring: {
+    id: 'ring',
+    name: 'Ring Runner',
+    baseColor: '#0ea5e9',
+    width: 44,
+    height: 44,
+    draw: (ctx, w, h, color, thrusting, boost) => {
+      // Hollow ring with a nose spike: outer circle minus inner circle
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(0, 0, w / 2 - 2, 0, Math.PI * 2);
+      ctx.arc(0, 0, w / 4, 0, Math.PI * 2, true);
+      ctx.fill('evenodd');
+
+      // Nose spike to the right
+      ctx.fillStyle = 'rgba(255,255,255,0.85)';
+      ctx.beginPath();
+      ctx.moveTo(w / 4, -5);
+      ctx.lineTo(w / 2, 0);
+      ctx.lineTo(w / 4, 5);
+      ctx.closePath();
+      ctx.fill();
+
+      // Glowing core in the middle of the ring
+      ctx.fillStyle = '#fff';
+      ctx.beginPath();
+      ctx.arc(0, 0, 4, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (thrusting || boost) {
+        ctx.fillStyle = boost ? '#38bdf8' : '#f97316';
+        ctx.beginPath();
+        const flameLength = boost ? 24 : 14;
+        ctx.moveTo(-w / 2 + 2, 0);
+        ctx.lineTo(-w / 2 - Math.random() * flameLength - 5, 0);
+        ctx.lineTo(-w / 2 + 2, 4);
+        ctx.moveTo(-w / 2 + 2, 0);
+        ctx.lineTo(-w / 2 - Math.random() * flameLength - 5, 0);
+        ctx.lineTo(-w / 2 + 2, -4);
+        ctx.stroke();
+      }
+    }
   }
 };
