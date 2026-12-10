@@ -131,6 +131,9 @@ export default function Game() {
   const obstaclesRef = useRef<Obstacle[]>([]);
   const itemsRef = useRef<Item[]>([]);
   const particlesRef = useRef<Particle[]>([]);
+  const floatTextsRef = useRef<
+    { x: number; y: number; life: number; maxLife: number; text: string; color: string; size: number }[]
+  >([]);
   const bulletsRef = useRef<Bullet[]>([]);
   const enemyBulletsRef = useRef<EnemyBullet[]>([]);
   const countdownIntervalRef = useRef<NodeJS.Timeout | null>(null);
@@ -665,6 +668,7 @@ export default function Game() {
     obstaclesRef.current = [];
     itemsRef.current = [];
     particlesRef.current = [];
+    floatTextsRef.current = [];
     bulletsRef.current = [];
     enemyBulletsRef.current = [];
     frameCountRef.current = 0;
@@ -743,6 +747,20 @@ export default function Game() {
     }
   };
 
+  // Floating score text (e.g. "+100", "+1500"): rises and fades
+  const spawnFloatText = (
+    x: number,
+    y: number,
+    text: string,
+    color: string,
+    size: number = 18,
+  ) => {
+    floatTextsRef.current.push({ x, y, life: 0, maxLife: 55, text, color, size });
+    if (floatTextsRef.current.length > 12) {
+      floatTextsRef.current.splice(0, floatTextsRef.current.length - 12);
+    }
+  };
+
   const defeatBoss = () => {
     const boss = bossRef.current;
     if (!boss.active) return;
@@ -759,6 +777,7 @@ export default function Game() {
     scoreRef.current += reward;
     trophiesRef.current += 1;
     setScore(scoreRef.current);
+    spawnFloatText(bossCenterX, bossCenterY - 60, `+${reward}`, "#fbbf24", 26);
     // Drop a bonus trophy item where the boss was defeated
     itemsRef.current.push({
       id: itemIdCounter.current++,
@@ -1018,18 +1037,19 @@ export default function Game() {
       } else if (typeRand < 0.84) {
         // Vertically moving pillar: only from 1500 points
         // 1500 分之前先用一般浮動障礙代替，不會一開場就出現
+        // 簡單版：移得慢一半、個子小一點、上下活動範圍也縮小，比較好閃
         if (scoreRef.current >= 1500) {
           newObs.type = "moving";
-          newObs.width = 36 + rngRef.current.next() * 20;
-          newObs.height = 55 + rngRef.current.next() * 45;
-          newObs.minY = 30;
-          newObs.maxY = CANVAS_HEIGHT - newObs.height - 30;
+          newObs.width = 32 + rngRef.current.next() * 16;
+          newObs.height = 45 + rngRef.current.next() * 30;
+          newObs.minY = 60;
+          newObs.maxY = CANVAS_HEIGHT - newObs.height - 60;
           newObs.y =
             newObs.minY +
             rngRef.current.next() * Math.max(10, newObs.maxY - newObs.minY);
           newObs.vy =
             (rngRef.current.next() < 0.5 ? 1 : -1) *
-            (1.8 + rngRef.current.next() * 1.6);
+            (1.0 + rngRef.current.next() * 0.8);
         } else {
           newObs.type = "floating";
           newObs.height = 40 + rngRef.current.next() * 60;
@@ -1097,6 +1117,19 @@ export default function Game() {
     if (bossRef.current.active) {
       const boss = bossRef.current;
       if (boss.hitFlash > 0) boss.hitFlash--;
+      // Hurt smoke: below half HP the Boss leaks grey smoke
+      if (
+        !boss.entering &&
+        boss.hp < boss.maxHp / 2 &&
+        frameCountRef.current % 12 === 0
+      ) {
+        spawnParticles(
+          boss.x + Math.random() * boss.width,
+          boss.y + Math.random() * boss.height * 0.6,
+          "#9ca3af",
+          2,
+        );
+      }
       if (boss.entering) {
         boss.x -= 3.5;
         if (boss.x <= CANVAS_WIDTH - 140) {
@@ -1375,14 +1408,18 @@ export default function Game() {
       ) {
         if (item.type === "coin") {
           const comboMult = triggerCombo();
-          scoreRef.current += Math.round(
+          const gained = Math.round(
             100 * (pUps.doubleScore > 0 ? 2 : 1) * comboMult,
           );
+          scoreRef.current += gained;
+          spawnFloatText(item.x, item.y - 18, `+${gained}`, "#fde047", 16);
           spawnParticles(item.x, item.y, "#eab308", 15);
           playSound("coin");
         } else if (item.type === "trophy") {
           trophiesRef.current += 1;
-          scoreRef.current += pUps.doubleScore > 0 ? 2000 : 1000;
+          const trophyGain = pUps.doubleScore > 0 ? 2000 : 1000;
+          scoreRef.current += trophyGain;
+          spawnFloatText(item.x, item.y - 18, `+${trophyGain}`, "#fbbf24", 20);
           spawnParticles(item.x, item.y, "#fbbf24", 30);
           playSound("powerup");
         } else if (item.type === "missile") {
@@ -1461,6 +1498,16 @@ export default function Game() {
       p.life++;
       if (p.life >= p.maxLife) {
         particlesRef.current.splice(i, 1);
+      }
+    }
+
+    // Update floating score texts: rise and fade out
+    for (let i = floatTextsRef.current.length - 1; i >= 0; i--) {
+      const t = floatTextsRef.current[i];
+      t.y -= 0.7;
+      t.life++;
+      if (t.life >= t.maxLife) {
+        floatTextsRef.current.splice(i, 1);
       }
     }
 
@@ -1628,6 +1675,36 @@ export default function Game() {
     const currentSpeed =
       (speedRef.current + (powerupsRef.current.boost > 0 ? 10 : 0)) *
       (powerupsRef.current.slow > 0 ? 0.5 : 1);
+    // Parallax starfield: two layers scrolling at different speeds,
+    // positions are deterministic from the index so stars never flicker
+    const drawStars = (count: number, size: number, speedFactor: number, baseAlpha: number) => {
+      for (let i = 0; i < count; i++) {
+        const x0 = (i * 137 + 31) % CANVAS_WIDTH;
+        const y = (i * 197 + 17) % CANVAS_HEIGHT;
+        const scroll = (frameCountRef.current * currentSpeed * speedFactor) % CANVAS_WIDTH;
+        let x = x0 - scroll;
+        if (x < 0) x += CANVAS_WIDTH;
+        const twinkle = baseAlpha + 0.25 * Math.sin(frameCountRef.current * 0.05 + i * 1.7);
+        ctx.globalAlpha = Math.max(0.1, Math.min(1, twinkle));
+        ctx.fillStyle = "#e2e8f0";
+        ctx.beginPath();
+        ctx.arc(x, y, size, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    };
+    // Soft nebula blobs (fixed, very faint)
+    const nebula = (x: number, y: number, r: number, color: string) => {
+      const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+      g.addColorStop(0, color);
+      g.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = g;
+      ctx.fillRect(x - r, y - r, r * 2, r * 2);
+    };
+    nebula(150, 120, 180, "rgba(99, 102, 241, 0.12)");
+    nebula(650, 480, 200, "rgba(14, 165, 233, 0.10)");
+    drawStars(70, 1.2, 0.15, 0.45);
+    drawStars(28, 2, 0.4, 0.7);
     if (currentLevel === "dungeon") {
       ctx.strokeStyle = "#312e81"; // Purple grid lines
     } else {
@@ -1666,6 +1743,22 @@ export default function Game() {
     });
     ctx.globalAlpha = 1.0;
 
+    // Floating score texts
+    floatTextsRef.current.forEach((t) => {
+      ctx.globalAlpha = Math.max(0, 1 - t.life / t.maxLife);
+      ctx.fillStyle = t.color;
+      ctx.font = `bold ${t.size}px monospace`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.shadowColor = "#000000";
+      ctx.shadowBlur = 4;
+      ctx.fillText(t.text, t.x, t.y);
+      ctx.shadowBlur = 0;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "alphabetic";
+    });
+    ctx.globalAlpha = 1.0;
+
     // Bullets
     bulletsRef.current.forEach((b) => {
       if (b.type === "missile") {
@@ -1691,17 +1784,32 @@ export default function Game() {
     obstaclesRef.current.forEach((obs) => {
       ctx.save();
       if (obs.type === "moving") {
-        ctx.fillStyle = "#06b6d4";
+        const mg = ctx.createLinearGradient(obs.x, obs.y, obs.x, obs.y + obs.height);
+        mg.addColorStop(0, "#67e8f9");
+        mg.addColorStop(0.5, "#06b6d4");
+        mg.addColorStop(1, "#0e7490");
+        ctx.fillStyle = mg;
         ctx.shadowColor = "#06b6d4";
-        ctx.shadowBlur = 10;
+        ctx.shadowBlur = 12;
         ctx.fillRect(obs.x, obs.y, obs.width, obs.height);
-        ctx.fillStyle = "#155e75";
-        ctx.fillRect(obs.x + 5, obs.y + 5, obs.width - 10, obs.height - 10);
+        ctx.shadowBlur = 0;
+        ctx.fillStyle = "rgba(255, 255, 255, 0.35)";
+        ctx.fillRect(obs.x, obs.y, 3, obs.height);
         ctx.fillStyle = "#a5f3fc";
         ctx.font = "bold 20px monospace";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         ctx.fillText("⇅", obs.x + obs.width / 2, obs.y + obs.height / 2);
+        // Direction chevron: points where the pillar is heading
+        const dir = (obs.vy || 0) >= 0 ? 1 : -1;
+        const cy = dir > 0 ? obs.y + obs.height - 8 : obs.y + 8;
+        ctx.fillStyle = "#ffffff";
+        ctx.beginPath();
+        ctx.moveTo(obs.x + obs.width / 2, cy + dir * 5);
+        ctx.lineTo(obs.x + obs.width / 2 - 6, cy - dir * 4);
+        ctx.lineTo(obs.x + obs.width / 2 + 6, cy - dir * 4);
+        ctx.closePath();
+        ctx.fill();
         ctx.textAlign = "left";
         ctx.textBaseline = "alphabetic";
       } else if (obs.type === "laser") {
@@ -1719,6 +1827,11 @@ export default function Game() {
           ctx.shadowColor = "#ef4444";
           ctx.shadowBlur = 20;
           ctx.fillRect(obs.x, 20, obs.width - 4, CANVAS_HEIGHT - 40);
+          // White-hot core inside the beam
+          ctx.shadowBlur = 0;
+          ctx.globalAlpha = pulse * 0.85;
+          ctx.fillStyle = "#fef9c3";
+          ctx.fillRect(obs.x + 5, 20, obs.width - 14, CANVAS_HEIGHT - 40);
           ctx.restore();
         } else if ((obs.laserTimer || 0) >= 55) {
           // Telegraph: dashed orange warning line before beam turns on
@@ -1781,12 +1894,17 @@ export default function Game() {
         }
       } else if (currentLevel === "dungeon") {
         // Dungeon obstacles (e.g., stone pillars or magical barriers)
-        ctx.fillStyle = "#4c1d95"; // Deep purple
+        const dg = ctx.createLinearGradient(obs.x, obs.y, obs.x, obs.y + obs.height);
+        dg.addColorStop(0, "#a78bfa");
+        dg.addColorStop(0.5, "#6d28d9");
+        dg.addColorStop(1, "#4c1d95");
+        ctx.fillStyle = dg;
         ctx.shadowColor = "#6d28d9";
         ctx.shadowBlur = 15;
         ctx.fillRect(obs.x, obs.y, obs.width, obs.height);
-        ctx.fillStyle = "#2e1065";
-        ctx.fillRect(obs.x + 5, obs.y + 5, obs.width - 10, obs.height - 10);
+        ctx.shadowBlur = 0;
+        ctx.fillStyle = "rgba(255, 255, 255, 0.3)";
+        ctx.fillRect(obs.x, obs.y, 3, obs.height);
 
         // Add some "runes" or details
         ctx.fillStyle = "#a78bfa";
@@ -1797,12 +1915,17 @@ export default function Game() {
           obs.y + obs.height / 2,
         );
       } else {
-        ctx.fillStyle = "#ef4444";
+        const og = ctx.createLinearGradient(obs.x, obs.y, obs.x, obs.y + obs.height);
+        og.addColorStop(0, "#f87171");
+        og.addColorStop(0.5, "#dc2626");
+        og.addColorStop(1, "#991b1b");
+        ctx.fillStyle = og;
         ctx.shadowColor = "#ef4444";
         ctx.shadowBlur = 10;
         ctx.fillRect(obs.x, obs.y, obs.width, obs.height);
-        ctx.fillStyle = "#b91c1c";
-        ctx.fillRect(obs.x + 5, obs.y + 5, obs.width - 10, obs.height - 10);
+        ctx.shadowBlur = 0;
+        ctx.fillStyle = "rgba(255, 255, 255, 0.35)";
+        ctx.fillRect(obs.x, obs.y, 3, obs.height);
       }
       ctx.restore();
     });
@@ -1826,35 +1949,97 @@ export default function Game() {
     // Boss
     if (bossRef.current.active) {
       const boss = bossRef.current;
+      const hpRatio = boss.maxHp > 0 ? boss.hp / boss.maxHp : 0;
+      const corePulse = 0.75 + 0.25 * Math.sin(frameCountRef.current * 0.15);
+      const hullColor =
+        boss.hitFlash > 0
+          ? "#ffffff"
+          : hpRatio < 0.25
+            ? "#991b1b"
+            : hpRatio < 0.5
+              ? "#9a3412"
+              : "#7c2d12";
+      const coreColor =
+        hpRatio < 0.25 ? "#ef4444" : hpRatio < 0.5 ? "#fb923c" : "#fbbf24";
+      const cx = boss.x + boss.width / 2;
+      const cy = boss.y + boss.height / 2;
       ctx.save();
-      // Armored hull
-      ctx.fillStyle = boss.hitFlash > 0 ? "#ffffff" : "#7c2d12";
-      ctx.shadowColor = "#f97316";
-      ctx.shadowBlur = 20;
+      // Outer armor plate (hexagon, darker edge)
+      ctx.fillStyle = "#451a03";
+      ctx.shadowColor = coreColor;
+      ctx.shadowBlur = 22;
+      ctx.beginPath();
+      ctx.moveTo(boss.x + 8, boss.y - 4);
+      ctx.lineTo(boss.x + boss.width - 8, boss.y - 4);
+      ctx.lineTo(boss.x + boss.width + 4, cy);
+      ctx.lineTo(boss.x + boss.width - 8, boss.y + boss.height + 4);
+      ctx.lineTo(boss.x + 8, boss.y + boss.height + 4);
+      ctx.lineTo(boss.x - 4, cy);
+      ctx.closePath();
+      ctx.fill();
+      // Inner armor plate (hexagon, HP-tinted, reddens as HP drops)
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = hullColor;
       ctx.beginPath();
       ctx.moveTo(boss.x + 12, boss.y);
       ctx.lineTo(boss.x + boss.width - 12, boss.y);
-      ctx.lineTo(boss.x + boss.width, boss.y + boss.height / 2);
+      ctx.lineTo(boss.x + boss.width, cy);
       ctx.lineTo(boss.x + boss.width - 12, boss.y + boss.height);
       ctx.lineTo(boss.x + 12, boss.y + boss.height);
-      ctx.lineTo(boss.x, boss.y + boss.height / 2);
+      ctx.lineTo(boss.x, cy);
       ctx.closePath();
       ctx.fill();
-      // Glowing core
-      ctx.fillStyle = "#fbbf24";
+      // Rivets at the hull corners
+      ctx.fillStyle = "rgba(255, 255, 255, 0.5)";
+      [
+        [boss.x + 16, boss.y + 8],
+        [boss.x + boss.width - 16, boss.y + 8],
+        [boss.x + 16, boss.y + boss.height - 8],
+        [boss.x + boss.width - 16, boss.y + boss.height - 8],
+      ].forEach(([rx, ry]) => {
+        ctx.beginPath();
+        ctx.arc(rx, ry, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      });
+      // Glowing core: halo + pulsing core + eye (colour follows HP)
+      const halo = ctx.createRadialGradient(cx, cy, 0, cx, cy, 26);
+      halo.addColorStop(0, coreColor);
+      halo.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.globalAlpha = 0.55 * corePulse;
+      ctx.fillStyle = halo;
       ctx.beginPath();
-      ctx.arc(boss.x + boss.width / 2, boss.y + boss.height / 2, 14, 0, Math.PI * 2);
+      ctx.arc(cx, cy, 26, 0, Math.PI * 2);
       ctx.fill();
-      // Eye
-      ctx.fillStyle = "#ef4444";
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = coreColor;
       ctx.beginPath();
-      ctx.arc(boss.x + boss.width / 2, boss.y + boss.height / 2, 6, 0, Math.PI * 2);
+      ctx.arc(cx, cy, 11 + 3 * corePulse, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.arc(cx, cy, 5, 0, Math.PI * 2);
       ctx.fill();
       // Cannon barrels
       ctx.fillStyle = "#292524";
       ctx.fillRect(boss.x - 18, boss.y + 12, 20, 8);
       ctx.fillRect(boss.x - 18, boss.y + boss.height - 20, 20, 8);
       ctx.fillRect(boss.x - 18, boss.y + boss.height / 2 - 4, 20, 8);
+      // Muzzle glow just before firing
+      if (boss.attackTimer < 15 && !boss.entering) {
+        ctx.fillStyle = "#fb923c";
+        ctx.shadowColor = "#fb923c";
+        ctx.shadowBlur = 14;
+        ctx.beginPath();
+        ctx.arc(boss.x - 18, boss.y + 16, 5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(boss.x - 18, boss.y + boss.height - 16, 5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(boss.x - 18, cy, 5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.shadowBlur = 0;
+      }
       ctx.restore();
     }
 
@@ -1876,8 +2061,13 @@ export default function Game() {
 
     // Items
     itemsRef.current.forEach((item) => {
+      // Coins gently pulse so they catch the eye (visual only)
+      const drawRadius =
+        item.type === "coin"
+          ? item.radius * (1 + 0.12 * Math.sin(frameCountRef.current * 0.15 + item.id))
+          : item.radius;
       ctx.beginPath();
-      ctx.arc(item.x, item.y, item.radius, 0, Math.PI * 2);
+      ctx.arc(item.x, item.y, drawRadius, 0, Math.PI * 2);
 
       if (item.type === "coin") {
         ctx.fillStyle = "#eab308";
@@ -2059,6 +2249,19 @@ export default function Game() {
         ctx.shadowBlur = 10;
       }
 
+      // Engine glow behind the ship while thrusting / boosting
+      if (isThrusting.current || pUps.boost > 0) {
+        const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, Math.max(player.width, player.height));
+        glow.addColorStop(0, shipColor);
+        glow.addColorStop(1, "rgba(0,0,0,0)");
+        ctx.globalAlpha = pUps.boost > 0 ? 0.4 : 0.22;
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.arc(0, 0, Math.max(player.width, player.height), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+
       // Draw Ship using its specific draw function
       shipConfig.draw(
         ctx,
@@ -2086,6 +2289,18 @@ export default function Game() {
         ctx.stroke();
         ctx.fillStyle = "rgba(59, 130, 246, 0.2)";
         ctx.fill();
+        // Outer faint ring
+        ctx.beginPath();
+        ctx.arc(
+          player.x + player.width / 2,
+          player.y + player.height / 2,
+          Math.max(player.width, player.height) + 8,
+          0,
+          Math.PI * 2,
+        );
+        ctx.strokeStyle = "rgba(147, 197, 253, 0.35)";
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
       }
 
       // Draw Grace Period Indicator
