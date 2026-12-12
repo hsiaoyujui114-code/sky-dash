@@ -1667,6 +1667,7 @@ export default function Game() {
     if (!ctx) return;
     const lowQ = lowQualityRef.current;
     const sb = lowQ ? 0 : 1; // shadowBlur scale: off on slow devices
+    const player = playerRef.current;
 
     // Background
     if (currentLevel === "dungeon") {
@@ -1850,55 +1851,22 @@ export default function Game() {
           ctx.restore();
         }
       } else if (obs.type === "homing_missile") {
-        const isWarning = (obs.warningTimer || 0) > 0;
-        if (isWarning) {
-          // Flashing warning box while it locks onto the player
-          const flash = Math.floor((frameCountRef.current || 0) / 6) % 2 === 0;
-          ctx.save();
-          ctx.strokeStyle = flash ? "#f43f5e" : "#fbbf24";
-          ctx.lineWidth = 3;
-          ctx.setLineDash([8, 4]);
-          ctx.strokeRect(obs.x - 12, obs.y - 12, obs.width + 24, obs.height + 24);
-          ctx.restore();
-          // Dashed red targeting line from missile to player
-          ctx.save();
-          ctx.strokeStyle = "rgba(244, 63, 94, 0.7)";
-          ctx.lineWidth = 1.5;
-          ctx.setLineDash([5, 5]);
-          ctx.beginPath();
-          ctx.moveTo(obs.x, obs.y + obs.height / 2);
-          ctx.lineTo(player.x + player.width, player.y + player.height / 2);
-          ctx.stroke();
-          ctx.restore();
-          // Warning box
-          ctx.fillStyle = flash ? "#f43f5e" : "#fbbf24";
-          ctx.shadowColor = "#f43f5e";
-          ctx.shadowBlur = 12 * sb;
-          ctx.fillRect(obs.x, obs.y, obs.width, obs.height);
-          ctx.fillStyle = "#ffffff";
-          ctx.font = "bold 12px monospace";
-          ctx.textAlign = "center";
-          ctx.textBaseline = "middle";
-          ctx.fillText("⚠!", obs.x + obs.width / 2, obs.y + obs.height / 2);
-          ctx.textAlign = "left";
-          ctx.textBaseline = "alphabetic";
-        } else {
-          // Rocket shape
-          ctx.fillStyle = "#f43f5e";
-          ctx.shadowColor = "#f43f5e";
-          ctx.shadowBlur = 12 * sb;
-          ctx.beginPath();
-          ctx.moveTo(obs.x + obs.width, obs.y + obs.height / 2);
-          ctx.lineTo(obs.x + obs.width * 0.35, obs.y);
-          ctx.lineTo(obs.x, obs.y + obs.height / 2);
-          ctx.lineTo(obs.x + obs.width * 0.35, obs.y + obs.height);
-          ctx.closePath();
-          ctx.fill();
-          ctx.fillStyle = "#fbbf24";
-          ctx.beginPath();
-          ctx.arc(obs.x + obs.width * 0.6, obs.y + obs.height / 2, 4, 0, Math.PI * 2);
-          ctx.fill();
-        }
+        // Rocket shape (also shown while it waits at the right edge
+        // before launching, so the player can see it coming)
+        ctx.fillStyle = "#f43f5e";
+        ctx.shadowColor = "#f43f5e";
+        ctx.shadowBlur = 12 * sb;
+        ctx.beginPath();
+        ctx.moveTo(obs.x + obs.width, obs.y + obs.height / 2);
+        ctx.lineTo(obs.x + obs.width * 0.35, obs.y);
+        ctx.lineTo(obs.x, obs.y + obs.height / 2);
+        ctx.lineTo(obs.x + obs.width * 0.35, obs.y + obs.height);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = "#fbbf24";
+        ctx.beginPath();
+        ctx.arc(obs.x + obs.width * 0.6, obs.y + obs.height / 2, 4, 0, Math.PI * 2);
+        ctx.fill();
       } else if (currentLevel === "dungeon") {
         // Dungeon obstacles (e.g., stone pillars or magical barriers)
         const dg = ctx.createLinearGradient(obs.x, obs.y, obs.x, obs.y + obs.height);
@@ -2222,7 +2190,6 @@ export default function Game() {
     }
 
     // Player
-    const player = playerRef.current;
     const pUps = powerupsRef.current;
     const shipConfig = SHIPS[currentShip];
 
