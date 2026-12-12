@@ -148,6 +148,9 @@ export default function Game() {
   const enemyBulletIdCounter = useRef(0);
   const portalTimerRef = useRef<number | null>(null);
   const isPausedRef = useRef(false);
+  // Adaptive quality: slow devices (phones) drop expensive canvas effects
+  const lowQualityRef = useRef(false);
+  const frameTimeEmaRef = useRef(16);
   const comboRef = useRef({ count: 0, timer: 0, maxTimer: 240 });
   const bossRef = useRef<Boss>({
     active: false,
@@ -1662,6 +1665,8 @@ export default function Game() {
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
+    const lowQ = lowQualityRef.current;
+    const sb = lowQ ? 0 : 1; // shadowBlur scale: off on slow devices
 
     // Background
     if (currentLevel === "dungeon") {
@@ -1701,10 +1706,12 @@ export default function Game() {
       ctx.fillStyle = g;
       ctx.fillRect(x - r, y - r, r * 2, r * 2);
     };
-    nebula(150, 120, 180, "rgba(99, 102, 241, 0.12)");
-    nebula(650, 480, 200, "rgba(14, 165, 233, 0.10)");
-    drawStars(70, 1.2, 0.15, 0.45);
-    drawStars(28, 2, 0.4, 0.7);
+    if (!lowQ) {
+      nebula(150, 120, 180, "rgba(99, 102, 241, 0.12)");
+      nebula(650, 480, 200, "rgba(14, 165, 233, 0.10)");
+    }
+    drawStars(lowQ ? 35 : 70, 1.2, 0.15, 0.45);
+    drawStars(lowQ ? 14 : 28, 2, 0.4, 0.7);
     if (currentLevel === "dungeon") {
       ctx.strokeStyle = "#312e81"; // Purple grid lines
     } else {
@@ -1751,7 +1758,7 @@ export default function Game() {
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.shadowColor = "#000000";
-      ctx.shadowBlur = 4;
+      ctx.shadowBlur = 4 * sb;
       ctx.fillText(t.text, t.x, t.y);
       ctx.shadowBlur = 0;
       ctx.textAlign = "left";
@@ -1764,7 +1771,7 @@ export default function Game() {
       if (b.type === "missile") {
         ctx.fillStyle = "#ef4444";
         ctx.shadowColor = "#ef4444";
-        ctx.shadowBlur = 15;
+        ctx.shadowBlur = 15 * sb;
         ctx.fillRect(b.x, b.y, b.width, b.height);
         ctx.fillStyle = "#f97316";
         ctx.fillRect(b.x - 5, b.y + 1, 5, b.height - 2);
@@ -1772,7 +1779,7 @@ export default function Game() {
       } else {
         ctx.fillStyle = "#22c55e";
         ctx.shadowColor = "#22c55e";
-        ctx.shadowBlur = 10;
+        ctx.shadowBlur = 10 * sb;
         ctx.fillRect(b.x, b.y, b.width, b.height);
         ctx.fillStyle = "#fff";
         ctx.fillRect(b.x + b.width - 5, b.y + 1, 5, b.height - 2);
@@ -1790,7 +1797,7 @@ export default function Game() {
         mg.addColorStop(1, "#0e7490");
         ctx.fillStyle = mg;
         ctx.shadowColor = "#06b6d4";
-        ctx.shadowBlur = 12;
+        ctx.shadowBlur = 12 * sb;
         ctx.fillRect(obs.x, obs.y, obs.width, obs.height);
         ctx.shadowBlur = 0;
         ctx.fillStyle = "rgba(255, 255, 255, 0.35)";
@@ -1816,7 +1823,7 @@ export default function Game() {
         // Emitter pods at top and bottom edges
         ctx.fillStyle = "#f97316";
         ctx.shadowColor = "#f97316";
-        ctx.shadowBlur = 10;
+        ctx.shadowBlur = 10 * sb;
         ctx.fillRect(obs.x - 3, 0, obs.width + 6, 20);
         ctx.fillRect(obs.x - 3, CANVAS_HEIGHT - 20, obs.width + 6, 20);
         if (obs.laserActive) {
@@ -1825,7 +1832,7 @@ export default function Game() {
           ctx.globalAlpha = pulse;
           ctx.fillStyle = "#ef4444";
           ctx.shadowColor = "#ef4444";
-          ctx.shadowBlur = 20;
+          ctx.shadowBlur = 20 * sb;
           ctx.fillRect(obs.x, 20, obs.width - 4, CANVAS_HEIGHT - 40);
           // White-hot core inside the beam
           ctx.shadowBlur = 0;
@@ -1866,7 +1873,7 @@ export default function Game() {
           // Warning box
           ctx.fillStyle = flash ? "#f43f5e" : "#fbbf24";
           ctx.shadowColor = "#f43f5e";
-          ctx.shadowBlur = 12;
+          ctx.shadowBlur = 12 * sb;
           ctx.fillRect(obs.x, obs.y, obs.width, obs.height);
           ctx.fillStyle = "#ffffff";
           ctx.font = "bold 12px monospace";
@@ -1879,7 +1886,7 @@ export default function Game() {
           // Rocket shape
           ctx.fillStyle = "#f43f5e";
           ctx.shadowColor = "#f43f5e";
-          ctx.shadowBlur = 12;
+          ctx.shadowBlur = 12 * sb;
           ctx.beginPath();
           ctx.moveTo(obs.x + obs.width, obs.y + obs.height / 2);
           ctx.lineTo(obs.x + obs.width * 0.35, obs.y);
@@ -1900,7 +1907,7 @@ export default function Game() {
         dg.addColorStop(1, "#4c1d95");
         ctx.fillStyle = dg;
         ctx.shadowColor = "#6d28d9";
-        ctx.shadowBlur = 15;
+        ctx.shadowBlur = 15 * sb;
         ctx.fillRect(obs.x, obs.y, obs.width, obs.height);
         ctx.shadowBlur = 0;
         ctx.fillStyle = "rgba(255, 255, 255, 0.3)";
@@ -1921,7 +1928,7 @@ export default function Game() {
         og.addColorStop(1, "#991b1b");
         ctx.fillStyle = og;
         ctx.shadowColor = "#ef4444";
-        ctx.shadowBlur = 10;
+        ctx.shadowBlur = 10 * sb;
         ctx.fillRect(obs.x, obs.y, obs.width, obs.height);
         ctx.shadowBlur = 0;
         ctx.fillStyle = "rgba(255, 255, 255, 0.35)";
@@ -1935,7 +1942,7 @@ export default function Game() {
       ctx.save();
       ctx.fillStyle = "#ef4444";
       ctx.shadowColor = "#ef4444";
-      ctx.shadowBlur = 12;
+      ctx.shadowBlur = 12 * sb;
       ctx.beginPath();
       ctx.arc(eb.x, eb.y, eb.radius, 0, Math.PI * 2);
       ctx.fill();
@@ -1967,7 +1974,7 @@ export default function Game() {
       // Outer armor plate (hexagon, darker edge)
       ctx.fillStyle = "#451a03";
       ctx.shadowColor = coreColor;
-      ctx.shadowBlur = 22;
+      ctx.shadowBlur = 22 * sb;
       ctx.beginPath();
       ctx.moveTo(boss.x + 8, boss.y - 4);
       ctx.lineTo(boss.x + boss.width - 8, boss.y - 4);
@@ -2028,7 +2035,7 @@ export default function Game() {
       if (boss.attackTimer < 15 && !boss.entering) {
         ctx.fillStyle = "#fb923c";
         ctx.shadowColor = "#fb923c";
-        ctx.shadowBlur = 14;
+        ctx.shadowBlur = 14 * sb;
         ctx.beginPath();
         ctx.arc(boss.x - 18, boss.y + 16, 5, 0, Math.PI * 2);
         ctx.fill();
@@ -2103,7 +2110,7 @@ export default function Game() {
         ctx.shadowColor = "#fbbf24";
       }
 
-      ctx.shadowBlur = 15;
+      ctx.shadowBlur = 15 * sb;
       ctx.fill();
 
       // Inner glow/icon representation
@@ -2163,7 +2170,7 @@ export default function Game() {
         ctx.font = "bold 24px monospace";
         ctx.textAlign = "center";
         ctx.shadowColor = "#000";
-        ctx.shadowBlur = 4;
+        ctx.shadowBlur = 4 * sb;
         ctx.fillText("FINISH", finishLineX + squareSize, 40);
         ctx.restore();
       }
@@ -2231,22 +2238,22 @@ export default function Game() {
         const hue = (frameCountRef.current * 10) % 360;
         shipColor = `hsl(${hue}, 100%, 50%)`;
         ctx.shadowColor = shipColor;
-        ctx.shadowBlur = 20;
+        ctx.shadowBlur = 20 * sb;
       } else if (pUps.boost > 0) {
         shipColor = "#f97316";
         ctx.shadowColor = "#f97316";
-        ctx.shadowBlur = 20;
+        ctx.shadowBlur = 20 * sb;
       } else if (pUps.doubleScore > 0) {
         shipColor = "#fbbf24";
         ctx.shadowColor = "#fbbf24";
-        ctx.shadowBlur = 15;
+        ctx.shadowBlur = 15 * sb;
       } else if (pUps.weapon > 0) {
         shipColor = "#22c55e";
         ctx.shadowColor = "#22c55e";
-        ctx.shadowBlur = 15;
+        ctx.shadowBlur = 15 * sb;
       } else {
         ctx.shadowColor = shipColor;
-        ctx.shadowBlur = 10;
+        ctx.shadowBlur = 10 * sb;
       }
 
       // Engine glow behind the ship while thrusting / boosting
@@ -2348,24 +2355,43 @@ export default function Game() {
 
   const loop = useCallback(
     (time: number) => {
-      if (lastTimeRef.current === 0) {
-        lastTimeRef.current = time;
-      }
-      const deltaTime = time - lastTimeRef.current;
-      lastTimeRef.current = time;
-
-      // Cap deltaTime to avoid spiral of death if tab is inactive
-      accumulatorRef.current += Math.min(deltaTime, 100);
-
-      const TIME_STEP = 1000 / 60; // 60 FPS fixed time step
-
-      while (accumulatorRef.current >= TIME_STEP) {
-        update();
-        accumulatorRef.current -= TIME_STEP;
-      }
-
-      draw();
+      // Schedule the next frame FIRST: if update/draw ever throws,
+      // the game must keep running instead of freezing on the last frame
       requestRef.current = requestAnimationFrame(loop);
+      try {
+        if (lastTimeRef.current === 0) {
+          lastTimeRef.current = time;
+        }
+        const deltaTime = time - lastTimeRef.current;
+        lastTimeRef.current = time;
+
+        // Adaptive quality: if frames are consistently slow (phones),
+        // drop expensive effects (shadows, nebula) so it stays playable
+        if (isPlayingRef.current && deltaTime > 0) {
+          const capped = Math.min(deltaTime, 100);
+          frameTimeEmaRef.current =
+            frameTimeEmaRef.current * 0.9 + capped * 0.1;
+          if (!lowQualityRef.current && frameTimeEmaRef.current > 26) {
+            lowQualityRef.current = true;
+          }
+        }
+
+        // Cap deltaTime to avoid spiral of death if tab is inactive
+        accumulatorRef.current += Math.min(deltaTime, 100);
+
+        const TIME_STEP = 1000 / 60; // 60 FPS fixed time step
+
+        while (accumulatorRef.current >= TIME_STEP) {
+          update();
+          accumulatorRef.current -= TIME_STEP;
+        }
+
+        draw();
+      } catch (e) {
+        // One bad frame must never freeze the game
+        console.error("Sky Dash frame error (recovered):", e);
+        accumulatorRef.current = 0;
+      }
     },
     [update, draw],
   );
@@ -2490,7 +2516,6 @@ export default function Game() {
   };
 
   const { currentRank, nextRank } = getRank(score);
-  console.log("totalPlayers", totalPlayers);
   return (
     <div className="relative w-full max-w-4xl aspect-[4/3] bg-slate-900 rounded-xl overflow-hidden shadow-2xl ring-4 ring-slate-800">
       <canvas
@@ -2501,6 +2526,7 @@ export default function Game() {
         onPointerDown={handlePointerDown}
         onPointerUp={handlePointerUp}
         onPointerLeave={handlePointerUp}
+        onPointerCancel={handlePointerUp}
       />
 
       {/* Name Input Screen */}
