@@ -20,6 +20,8 @@ import {
   Sparkles,
   Clock,
   Flame,
+  Maximize,
+  Smartphone,
 } from "lucide-react";
 import Peer, { DataConnection } from "peerjs";
 
@@ -63,6 +65,12 @@ export default function Game() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const scoreboardRef = useRef<HTMLDivElement>(null);
   const [gameState, setGameState] = useState<GameState>("name_input");
+  const [rotateHintDismissed, setRotateHintDismissed] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+  // Refs so the game loop's stale closures always send the current
+  // name/ship (update only re-creates when the level changes)
+  const playerNameRef = useRef("");
+  const currentShipRef = useRef<ShipType>("classic");
   const [showInstructions, setShowInstructions] = useState(false);
   const [score, setScore] = useState(0);
   const [highScore, setHighScore] = useState(0);
@@ -203,6 +211,14 @@ export default function Game() {
   }, []);
 
   useEffect(() => {
+    playerNameRef.current = playerName;
+  }, [playerName]);
+
+  useEffect(() => {
+    currentShipRef.current = currentShip;
+  }, [currentShip]);
+
+  useEffect(() => {
     const savedHistory = localStorage.getItem("skyDashHistoryV2");
     if (savedHistory) {
       try {
@@ -304,9 +320,15 @@ export default function Game() {
 
   const sendGameStatsToGoogleAppsScript = useCallback(
     async (finalScore: number, level: Difficulty) => {
-      await sendGameStats(playerName, finalScore, level, currentShip, getRank);
+      await sendGameStats(
+        playerNameRef.current,
+        finalScore,
+        level,
+        currentShipRef.current,
+        getRank,
+      );
     },
-    [playerName, currentShip, getRank],
+    [getRank],
   );
 
   const fetchLeaderboardData = useCallback(async () => {
@@ -2451,6 +2473,14 @@ export default function Game() {
     isThrusting.current = false;
   };
 
+  const toggleFullscreen = () => {
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+    } else {
+      containerRef.current?.requestFullscreen().catch(() => {});
+    }
+  };
+
   // Helper to render ship preview in UI
   const renderShipPreview = (shipId: ShipType, isSelected: boolean) => {
     const ship = SHIPS[shipId];
@@ -2484,7 +2514,10 @@ export default function Game() {
 
   const { currentRank, nextRank } = getRank(score);
   return (
-    <div className="relative w-full max-w-4xl aspect-[4/3] bg-slate-900 rounded-xl overflow-hidden shadow-2xl ring-4 ring-slate-800">
+    <div
+      ref={containerRef}
+      className="relative aspect-[4/3] w-[min(100vw,calc(100dvh*4/3))] max-w-4xl bg-slate-900 overflow-hidden shadow-2xl sm:rounded-xl sm:ring-4 sm:ring-slate-800 touch-none select-none"
+    >
       <canvas
         ref={canvasRef}
         width={CANVAS_WIDTH}
@@ -2495,6 +2528,23 @@ export default function Game() {
         onPointerLeave={handlePointerUp}
         onPointerCancel={handlePointerUp}
       />
+
+      {/* Portrait phones: prompt to rotate for fullscreen landscape play */}
+      {!rotateHintDismissed && (
+        <div className="absolute inset-0 z-50 hidden flex-col items-center justify-center gap-4 bg-slate-950/95 text-center p-6 [@media(orientation:portrait)_and_(max-width:820px)]:flex">
+          <Smartphone className="w-14 h-14 text-cyan-400 rotate-90" />
+          <p className="text-white text-xl font-bold">把手機轉橫的玩</p>
+          <p className="text-slate-300 text-sm">
+            轉橫之後遊戲會填滿整個螢幕，不會擠在一起
+          </p>
+          <button
+            onClick={() => setRotateHintDismissed(true)}
+            className="mt-2 bg-slate-800 hover:bg-slate-700 text-slate-200 px-4 py-2 rounded-lg font-bold cursor-pointer"
+          >
+            先直式看
+          </button>
+        </div>
+      )}
 
       {/* Name Input Screen */}
       {gameState === "name_input" && (
@@ -2628,6 +2678,16 @@ export default function Game() {
                     <Pause className="w-4 h-4" />
                   )}
                   <span>{isPaused ? "RESUME" : "PAUSE"}</span>
+                </button>
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleFullscreen();
+                  }}
+                  className="bg-slate-700/80 hover:bg-slate-600 text-white px-3 py-2 rounded-lg font-bold transition-all cursor-pointer pointer-events-auto flex items-center"
+                  title="全螢幕"
+                >
+                  <Maximize className="w-4 h-4" />
                 </button>
                 <button
                   onClick={(e) => {
