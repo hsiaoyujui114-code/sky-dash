@@ -1,8 +1,9 @@
 import { Difficulty, ScoreRecord, ShipType } from "./types";
 
-const GOOGLE_APPS_SCRIPT_URL =
-  "https://script.google.com/macros/s/AKfycbyOOJIH2FG7ty3aUgTj3B009_eRU2ifat7bqvkCfAW-Fr_keXjlXswYofYRLuMBFpy7/exec";
-const PROXY = "https://api.allorigins.win/raw?url=";
+// Leaderboard backend on Cloudflare Workers + D1
+// (source: cloudflare/leaderboard-worker.js)
+const LEADERBOARD_URL =
+  "https://sky-dash-leaderboard.hsiaoyujui114.workers.dev";
 
 export const sendGameStats = async (
   playerName: string,
@@ -33,12 +34,10 @@ export const sendGameStats = async (
   console.log("📤 Sending game stats:", payload);
 
   try {
-    const response = await fetch(GOOGLE_APPS_SCRIPT_URL, {
+    const response = await fetch(LEADERBOARD_URL, {
       method: "POST",
-      headers: { "Content-Type": "text/plain" },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
-      redirect: "follow",
-      mode: "no-cors",
     });
 
     console.log("✅ Game stats API response status:", response.status);
@@ -47,10 +46,9 @@ export const sendGameStats = async (
   }
 };
 
-const fetchFromScript = async (mode: string) => {
-  const response = await fetch(`${GOOGLE_APPS_SCRIPT_URL}?mode=${mode}`, {
+const fetchFromLeaderboard = async (mode: string) => {
+  const response = await fetch(`${LEADERBOARD_URL}?mode=${mode}`, {
     method: "GET",
-    redirect: "follow",
   });
   if (!response.ok) throw new Error("fetch failed");
   return response.json();
@@ -58,7 +56,7 @@ const fetchFromScript = async (mode: string) => {
 
 export const fetchPlayerCount = async (): Promise<number> => {
   try {
-    const json = await fetchFromScript("historical");
+    const json = await fetchFromLeaderboard("historical");
     console.log("playerCount raw response:", json);
     return json.totalPlayers ?? 0;
   } catch (error) {
@@ -71,7 +69,7 @@ export const fetchLeaderboard = async (
   mode: "daily" | "historical",
 ): Promise<ScoreRecord[]> => {
   try {
-    const json = await fetchFromScript(mode);
+    const json = await fetchFromLeaderboard(mode);
     const rows: any[] = json.rows ?? json;
     const uniquePlayers = Array.from(
       new Map(rows.map((entry: any) => [entry.playerName, entry])).values(),
