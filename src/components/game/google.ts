@@ -1,4 +1,5 @@
 import { Difficulty, ScoreRecord, ShipType } from "./types";
+import { getGameToken } from "./cloud";
 
 // Leaderboard backend on Cloudflare Workers + D1
 // (source: cloudflare/leaderboard-worker.js)
@@ -28,6 +29,7 @@ export const sendGameStats = async (
       ship: currentShip,
       date: new Date().toISOString(),
       rank: currentRankData.currentRank.name,
+      token: getGameToken(),
     },
   };
 

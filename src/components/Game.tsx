@@ -22,8 +22,8 @@ import {
   Flame,
   Maximize,
   Smartphone,
+  Coins,
 } from "lucide-react";
-import Peer, { DataConnection } from "peerjs";
 
 import {
   CANVAS_WIDTH,
@@ -34,6 +34,7 @@ import {
   MAX_RISE_SPEED,
   LEVELS,
   SHIPS,
+  BACKGROUND_THEMES,
 } from "./game/constants";
 import {
   GameState,
@@ -60,6 +61,20 @@ import {
   fetchLeaderboard,
   fetchPlayerCount,
 } from "./game/google";
+import {
+  fetchGameToken,
+  fetchDailyChallenge,
+  sendDailyScore,
+  fetchProfile,
+  updateProfile,
+  fetchGameConfig,
+  uploadReplay,
+  fetchReplay,
+  ACHIEVEMENT_DEFS,
+  type Profile,
+  type GameConfig,
+  type DailyChallenge,
+} from "./game/cloud";
 
 export default function Game() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -71,6 +86,10 @@ export default function Game() {
   // name/ship (update only re-creates when the level changes)
   const playerNameRef = useRef("");
   const currentShipRef = useRef<ShipType>("classic");
+  // Random background theme, re-rolled at the start of every game
+  const bgThemeRef = useRef(
+    BACKGROUND_THEMES[Math.floor(Math.random() * BACKGROUND_THEMES.length)],
+  );
   const [showInstructions, setShowInstructions] = useState(false);
   const [score, setScore] = useState(0);
   const [highScore, setHighScore] = useState(0);
@@ -82,12 +101,10 @@ export default function Game() {
   const [comboState, setComboState] = useState({ count: 0, timer: 0, multiplier: 1 });
   const [bossUi, setBossUi] = useState({ active: false, hp: 0, maxHp: 0, level: 1 });
 
-  // Multiplayer state
-  const [peer, setPeer] = useState<Peer | null>(null);
-  const peerRef = useRef<Peer | null>(null);
-  const connectionsRef = useRef<DataConnection[]>([]);
+  // Multiplayer state (Cloudflare Durable Object rooms over WebSocket;
+  // replaced the old PeerJS peer-to-peer transport)
+  const roomSocketRef = useRef<WebSocket | null>(null);
   const isHostRef = useRef(false);
-  const hostConnectionRef = useRef<DataConnection | null>(null);
   const myPlayerIdRef = useRef<string>("");
 
   const [roomId, setRoomId] = useState("");
@@ -114,6 +131,20 @@ export default function Game() {
     "daily" | "historical"
   >("daily");
   const [totalPlayers, setTotalPlayers] = useState<number>(0);
+
+  // Cloudflare extras: daily challenge, profile, config, replay
+  const [dailyChallenge, setDailyChallenge] = useState<DailyChallenge | null>(null);
+  const dailyModeRef = useRef(false);
+  const [profile, setProfile] = useState<Profile | null>(null);
+  const [gameConfig, setGameConfig] = useState<GameConfig | null>(null);
+  const gameConfigRef = useRef<GameConfig | null>(null);
+  const coinsThisRunRef = useRef(0);
+  const bossKilledRef = useRef(false);
+  const maxComboRef = useRef(0);
+  const replayInputsRef = useRef<[number, number][]>([]);
+  const replayModeRef = useRef(false);
+  const replayQueueRef = useRef<[number, number][]>([]);
+  const [replayLink, setReplayLink] = useState<string>("");
 
   // Powerup timers (in frames, 60fps)
   const [powerups, setPowerups] = useState({
@@ -207,8 +238,30 @@ export default function Game() {
 
   // Load history and ship on mount
   useEffect(() => {
-    // This is handled by user interaction now
+    fetchDailyChallenge().then(setDailyChallenge);
+    fetchGameConfig().then((cfg) => {
+      setGameConfig(cfg);
+      gameConfigRef.current = cfg;
+    });
+    // Replay link (?replay=<id>): load and play it back
+    const replayId = new URLSearchParams(window.location.search).get("replay");
+    if (replayId) {
+      fetchReplay(replayId).then((replay) => {
+        if (!replay) return;
+        replayModeRef.current = true;
+        replayQueueRef.current = [...replay.inputs];
+        currentSeedRef.current = replay.seed;
+        setCurrentShip(replay.ship as ShipType);
+        startGameRef.current?.(replay.level as Difficulty, true, false);
+      });
+    }
   }, []);
+
+  useEffect(() => {
+    if (playerName.trim()) {
+      fetchProfile(playerName.trim()).then(setProfile);
+    }
+  }, [playerName]);
 
   useEffect(() => {
     playerNameRef.current = playerName;
@@ -336,93 +389,26 @@ export default function Game() {
     setLeaderboardData(data);
   }, [leaderboardMode]);
 
-  const broadcastState = (state: any) => {
-    connectionsRef.current.forEach((conn) => {
-      conn.send({ type: "room_state", state });
-    });
-  };
-
-  const hostHandleData = (senderId: string, data: any) => {
-    if (data.type === "join") {
-      const newState = { ...roomStateRef.current };
-      newState.players[senderId] = {
-        id: senderId,
-        name: data.name,
-        color: data.color,
-        progress: 0,
-        y: 300,
-        trophies: 0,
-        isFinished: false,
-      };
-      setRoomState(newState);
-      roomStateRef.current = newState;
-      otherPlayersRef.current = newState.players;
-      broadcastState(newState);
-    } else if (data.type === "update_state") {
-      if (!roomStateRef.current) return;
-      const newState = { ...roomStateRef.current };
-      const p = newState.players[senderId];
-      if (p) {
-        p.progress = data.progress;
-        p.y = data.y;
-        p.trophies = data.trophies;
-
-        // win condition logic
-        if (p.progress >= newState.goal && !p.isFinished) {
-          p.isFinished = true;
-          if (!newState.winner) {
-            newState.status = "finished";
-
-            let highestScore = -1;
-            let winnerId = senderId;
-            Object.values(newState.players).forEach((player: any) => {
-              const finalScore = player.progress + player.trophies * 1000;
-              if (finalScore > highestScore) {
-                highestScore = finalScore;
-                winnerId = player.id;
-              }
-            });
-            newState.winner = winnerId;
-
-            connectionsRef.current.forEach((conn) => {
-              conn.send({
-                type: "game_over",
-                winner: winnerId,
-                players: newState.players,
-              });
-            });
-
-            isPlayingRef.current = false;
-            setMultiplayerWinner(winnerId);
-            setGameState("multiplayer_gameover");
-          }
-        }
-
-        setRoomState(newState);
-        roomStateRef.current = newState;
-        otherPlayersRef.current = newState.players;
-
-        connectionsRef.current.forEach((conn) => {
-          conn.send({
-            type: "player_updated",
-            playerData: {
-              id: senderId,
-              progress: data.progress,
-              y: data.y,
-              trophies: data.trophies,
-            },
-          });
-        });
-        setLastUpdate(Date.now());
-      }
-    }
-  };
+  const ROOMS_URL = "wss://sky-dash-rooms.hsiaoyujui114.workers.dev";
 
   const clientHandleData = (data: any) => {
-    if (data.type === "room_state") {
+    if (data.type === "welcome") {
+      myPlayerIdRef.current = data.id;
+      isHostRef.current = data.isHost;
       setRoomState(data.state);
+      roomStateRef.current = data.state;
+      otherPlayersRef.current = data.state.players;
+      if (data.state.goal) setMultiplayerGoal(data.state.goal);
+      setIsLobbyLoading(false);
+    } else if (data.type === "room_state") {
+      setRoomState(data.state);
+      roomStateRef.current = data.state;
       if (data.state.goal) {
         setMultiplayerGoal(data.state.goal);
+      }
+      // Host may have been promoted to us after the old host left.
+      if (data.state.hostId) {
+        isHostRef.current = data.state.hostId === myPlayerIdRef.current;
       }
       otherPlayersRef.current = data.state.players;
     } else if (data.type === "player_updated") {
@@ -466,132 +452,67 @@ export default function Game() {
       otherPlayersRef.current = data.players;
     } else if (data.type === "player_left") {
       const newState = { ...roomStateRef.current };
-      delete newState.players[data.playerId];
+      if (newState.players) delete newState.players[data.playerId];
       setRoomState(newState);
       roomStateRef.current = newState;
       otherPlayersRef.current = newState.players;
     }
   };
 
-  const createRoom = () => {
+  const connectRoom = (code: string) => {
     setIsLobbyLoading(true);
+    const params = new URLSearchParams({
+      name: playerName || "Player",
+      color: SHIPS[currentShip].baseColor,
+      goal: String(multiplayerGoal),
+    });
+    const ws = new WebSocket(`${ROOMS_URL}/room/${code}?${params}`);
+    roomSocketRef.current = ws;
+    setRoomId(code);
+    roomIdRef.current = code;
+    ws.onmessage = (event) => {
+      try {
+        clientHandleData(JSON.parse(event.data));
+      } catch {
+        /* ignore malformed frames */
+      }
+    };
+    ws.onerror = () => {
+      setIsLobbyLoading(false);
+      alert("Failed to connect to the room server.");
+    };
+    ws.onclose = () => {
+      if (roomSocketRef.current === ws) roomSocketRef.current = null;
+    };
+  };
+
+  const createRoom = () => {
     const shortCode = String(Math.floor(Math.random() * 10000)).padStart(
       4,
       "0",
     );
-    const newPeer = new Peer(shortCode);
-    newPeer.on("open", (id) => {
-      setPeer(newPeer);
-      peerRef.current = newPeer;
-      setRoomId(shortCode);
-      roomIdRef.current = shortCode;
-      myPlayerIdRef.current = shortCode;
-      isHostRef.current = true;
-
-      const initialState = {
-        id: shortCode,
-        status: "waiting",
-        goal: multiplayerGoal,
-        players: {
-          [shortCode]: {
-            id: shortCode,
-            name: playerName,
-            color: SHIPS[currentShip].baseColor,
-            progress: 0,
-            y: 300,
-            trophies: 0,
-            isFinished: false,
-          },
-        },
-      };
-      setRoomState(initialState);
-      roomStateRef.current = initialState;
-      otherPlayersRef.current = initialState.players;
-      setIsLobbyLoading(false);
-    });
-
-    newPeer.on("connection", (conn) => {
-      conn.on("open", () => {
-        connectionsRef.current.push(conn);
-      });
-      conn.on("data", (data: any) => {
-        hostHandleData(conn.peer, data);
-      });
-      conn.on("close", () => {
-        connectionsRef.current = connectionsRef.current.filter(
-          (c) => c.peer !== conn.peer,
-        );
-        const newState = { ...roomStateRef.current };
-        if (newState.players[conn.peer]) {
-          delete newState.players[conn.peer];
-          setRoomState(newState);
-          roomStateRef.current = newState;
-          otherPlayersRef.current = newState.players;
-          broadcastState(newState);
-        }
-      });
-    });
+    connectRoom(shortCode);
   };
 
   const joinRoom = () => {
-    setIsLobbyLoading(true);
-    const newPeer = new Peer();
-    newPeer.on("open", (id) => {
-      setPeer(newPeer);
-      peerRef.current = newPeer;
-      myPlayerIdRef.current = id;
-      isHostRef.current = false;
-      roomIdRef.current = joinRoomIdInput;
-
-      const conn = newPeer.connect(joinRoomIdInput);
-
-      conn.on("open", () => {
-        hostConnectionRef.current = conn;
-        conn.send({
-          type: "join",
-          name: playerName,
-          color: SHIPS[currentShip].baseColor,
-        });
-        setIsLobbyLoading(false);
-      });
-
-      conn.on("data", (data: any) => {
-        clientHandleData(data);
-      });
-
-      conn.on("close", () => {
-        // handle host disconnect
-      });
-      conn.on("error", () => {
-        setIsLobbyLoading(false);
-        alert("Failed to connect.");
-      });
-    });
+    connectRoom(joinRoomIdInput.trim());
   };
 
   const startRaceMultiplayer = () => {
-    if (!isHostRef.current || !roomStateRef.current) return;
-    const newState = { ...roomStateRef.current };
-    newState.status = "playing";
-    newState.startTime = Date.now() + 3000;
-    const gameSeed = Math.floor(Math.random() * 233280);
-    setRoomState(newState);
-    roomStateRef.current = newState;
+    if (!isHostRef.current || !roomSocketRef.current) return;
+    roomSocketRef.current.send(JSON.stringify({ type: "start_race" }));
+  };
 
-    connectionsRef.current.forEach((conn) => {
-      conn.send({
-        type: "game_started",
-        startTime: newState.startTime,
-        seed: gameSeed,
-      });
-    });
-
-    // Also trigger self
-    clientHandleData({
-      type: "game_started",
-      startTime: newState.startTime,
-      seed: gameSeed,
-    });
+  const startDailyChallenge = async () => {
+    const daily = dailyChallenge ?? (await fetchDailyChallenge());
+    if (!daily) {
+      alert("每日挑戰載入失敗，請檢查網路後再試。");
+      return;
+    }
+    setDailyChallenge(daily);
+    dailyModeRef.current = true;
+    currentSeedRef.current = daily.seed;
+    startGame("medium", true, false);
   };
 
   const saveScore = (newScore: number) => {
@@ -630,6 +551,7 @@ export default function Game() {
 
   const triggerCombo = () => {
     comboRef.current.count += 1;
+    maxComboRef.current = Math.max(maxComboRef.current, comboRef.current.count);
     comboRef.current.timer = comboRef.current.maxTimer;
     const multiplier = getComboMultiplier(comboRef.current.count);
     setComboState({
@@ -668,10 +590,28 @@ export default function Game() {
     isMultiplayer: boolean = false,
   ) => {
     isMultiplayerRef.current = isMultiplayer;
+    // Anti-cheat: get a signed start token for the score POST
+    fetchGameToken();
     if (!keepSeed) {
       currentSeedRef.current = Math.floor(Math.random() * 233280);
     }
     rngRef.current = new SeededRandom(currentSeedRef.current);
+    coinsThisRunRef.current = 0;
+    bossKilledRef.current = false;
+    maxComboRef.current = 0;
+    replayInputsRef.current = [];
+    setReplayLink("");
+    // Every game gets a random background theme (an active event can
+    // force a scene; daily challenge seed also fixes the scene)
+    const forcedScene = gameConfigRef.current?.event.forceScene;
+    const forced = forcedScene
+      ? BACKGROUND_THEMES.find((t) => t.scene === forcedScene)
+      : undefined;
+    bgThemeRef.current =
+      forced ??
+      (dailyModeRef.current
+        ? BACKGROUND_THEMES[currentSeedRef.current % BACKGROUND_THEMES.length]
+        : BACKGROUND_THEMES[Math.floor(Math.random() * BACKGROUND_THEMES.length)]);
 
     yHistoryRef.current = [];
     teleportAnimRef.current = {
@@ -826,6 +766,25 @@ export default function Game() {
     const config = LEVELS[currentLevel];
 
     frameCountRef.current++;
+
+    // Replay: play back recorded thrust, or record this run's thrust
+    // (run-length encoded [frames, pressed] pairs)
+    if (replayModeRef.current) {
+      const head = replayQueueRef.current[0];
+      if (head) {
+        isThrusting.current = head[1] === 1;
+        head[0] -= 1;
+        if (head[0] <= 0) replayQueueRef.current.shift();
+      } else {
+        isThrusting.current = false;
+      }
+    } else if (!isMultiplayerRef.current) {
+      const pressed = isThrusting.current ? 1 : 0;
+      const inputs = replayInputsRef.current;
+      const last = inputs[inputs.length - 1];
+      if (last && last[1] === pressed) last[0] += 1;
+      else inputs.push([1, pressed]);
+    }
 
     if (bossBannerTimerRef.current > 0) {
       bossBannerTimerRef.current--;
@@ -1208,6 +1167,7 @@ export default function Game() {
             spawnParticles(boss.x + boss.width / 2, boss.y + boss.height / 2, "#fbbf24", 20);
             playSound("explosion");
             if (boss.hp <= 0) {
+              bossKilledRef.current = true;
               defeatBoss();
             } else {
               setBossUi({ active: true, hp: boss.hp, maxHp: boss.maxHp, level: boss.level });
@@ -1282,6 +1242,7 @@ export default function Game() {
           spawnParticles(bullet.x + bullet.width, bullet.y, "#f97316", 12);
           playSound("explosion");
           if (boss.hp <= 0) {
+              bossKilledRef.current = true;
             defeatBoss();
           } else {
             setBossUi({ active: true, hp: boss.hp, maxHp: boss.maxHp, level: boss.level });
@@ -1432,9 +1393,11 @@ export default function Game() {
         distY < player.height / 2 + item.radius
       ) {
         if (item.type === "coin") {
+          coinsThisRunRef.current += 1;
           const comboMult = triggerCombo();
+          const eventMult = gameConfigRef.current?.event.coinMultiplier || 1;
           const gained = Math.round(
-            100 * (pUps.doubleScore > 0 ? 2 : 1) * comboMult,
+            100 * (pUps.doubleScore > 0 ? 2 : 1) * comboMult * eventMult,
           );
           scoreRef.current += gained;
           spawnFloatText(item.x, item.y - 18, `+${gained}`, "#fde047", 16);
@@ -1543,25 +1506,22 @@ export default function Game() {
       }
     }
 
-    // Multiplayer emit
-    if (isMultiplayerRef.current) {
-      if (isHostRef.current) {
-        // If host, handle directly
-        hostHandleData(myPlayerIdRef.current, {
+    // Multiplayer emit (throttled to every 3rd frame; the room
+    // server relays it to the other players)
+    if (
+      isMultiplayerRef.current &&
+      roomSocketRef.current &&
+      roomSocketRef.current.readyState === WebSocket.OPEN &&
+      frameCountRef.current % 3 === 0
+    ) {
+      roomSocketRef.current.send(
+        JSON.stringify({
           type: "update_state",
           progress: scoreRef.current,
           y: player.y,
           trophies: trophiesRef.current,
-        });
-      } else if (hostConnectionRef.current) {
-        // If guest, send to host
-        hostConnectionRef.current.send({
-          type: "update_state",
-          progress: scoreRef.current,
-          y: player.y,
-          trophies: trophiesRef.current,
-        });
-      }
+        }),
+      );
     }
 
     // Dungeon victory condition
@@ -1609,6 +1569,32 @@ export default function Game() {
     yHistoryRef.current = [];
   };
 
+  const finishRunCloud = () => {
+    if (replayModeRef.current) {
+      replayModeRef.current = false;
+      return;
+    }
+    if (dailyModeRef.current) {
+      sendDailyScore(playerNameRef.current, scoreRef.current, currentShipRef.current);
+      dailyModeRef.current = false;
+      fetchDailyChallenge().then(setDailyChallenge);
+    }
+    if (playerNameRef.current.trim()) {
+      const achievements: string[] = [];
+      if (bossKilledRef.current) achievements.push("boss_kill");
+      if (maxComboRef.current >= 15) achievements.push("combo_15");
+      updateProfile({
+        name: playerNameRef.current.trim(),
+        score: scoreRef.current,
+        coins: coinsThisRunRef.current,
+        ship: currentShipRef.current,
+        achievements,
+      }).then((p) => {
+        if (p) setProfile(p);
+      });
+    }
+  };
+
   const gameOver = () => {
     if (isMultiplayerRef.current) {
       respawn();
@@ -1621,6 +1607,7 @@ export default function Game() {
     bossRef.current.active = false;
     setBossUi({ active: false, hp: 0, maxHp: 0, level: 1 });
     setGameState("gameover");
+    finishRunCloud();
     saveScore(scoreRef.current);
     setHighScore((prev) => Math.max(prev, scoreRef.current));
     sendGameStatsToGoogleAppsScript(scoreRef.current, currentLevel);
@@ -1640,6 +1627,7 @@ export default function Game() {
     bossRef.current.active = false;
     setBossUi({ active: false, hp: 0, maxHp: 0, level: 1 });
     setGameState("victory");
+    finishRunCloud();
     saveScore(scoreRef.current);
     setHighScore((prev) => Math.max(prev, scoreRef.current));
     sendGameStatsToGoogleAppsScript(scoreRef.current, currentLevel);
@@ -1653,19 +1641,11 @@ export default function Game() {
 
   const quitMultiplayer = (e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
-    if (peerRef.current) {
-      if (!isHostRef.current && hostConnectionRef.current) {
-        hostConnectionRef.current.send({
-          type: "player_left",
-          playerId: myPlayerIdRef.current,
-        });
-      }
-      peerRef.current.destroy();
-      peerRef.current = null;
-      setPeer(null);
+    if (roomSocketRef.current) {
+      roomSocketRef.current.close();
+      roomSocketRef.current = null;
     }
-    connectionsRef.current = [];
-    hostConnectionRef.current = null;
+    isHostRef.current = false;
 
     if (countdownIntervalRef.current) {
       clearInterval(countdownIntervalRef.current);
@@ -1687,16 +1667,25 @@ export default function Game() {
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
+    // HiDPI: backing store is scaled by devicePixelRatio (see canvas
+    // width/height below), so scale coordinates back to 800x600 logic
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const lowQ = lowQualityRef.current;
     const sb = lowQ ? 0 : 1; // shadowBlur scale: off on slow devices
     const player = playerRef.current;
 
-    // Background
+    // Background: random theme per game (dungeon keeps its purple)
+    const theme = bgThemeRef.current;
+    const sky = ctx.createLinearGradient(0, 0, 0, CANVAS_HEIGHT);
     if (currentLevel === "dungeon") {
-      ctx.fillStyle = "#1e1b4b"; // Dark purple background for dungeon
+      sky.addColorStop(0, "#150f38");
+      sky.addColorStop(1, "#2a1b5e");
     } else {
-      ctx.fillStyle = "#0f172a";
+      sky.addColorStop(0, theme.skyTop);
+      sky.addColorStop(1, theme.skyBottom);
     }
+    ctx.fillStyle = sky;
     ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
 
     // Grid lines for speed illusion
@@ -1714,7 +1703,7 @@ export default function Game() {
         if (x < 0) x += CANVAS_WIDTH;
         const twinkle = baseAlpha + 0.25 * Math.sin(frameCountRef.current * 0.05 + i * 1.7);
         ctx.globalAlpha = Math.max(0.1, Math.min(1, twinkle));
-        ctx.fillStyle = "#e2e8f0";
+        ctx.fillStyle = currentLevel === "dungeon" ? "#e9d5ff" : theme.star;
         ctx.beginPath();
         ctx.arc(x, y, size, 0, Math.PI * 2);
         ctx.fill();
@@ -1730,15 +1719,314 @@ export default function Game() {
       ctx.fillRect(x - r, y - r, r * 2, r * 2);
     };
     if (!lowQ) {
-      nebula(150, 120, 180, "rgba(99, 102, 241, 0.12)");
-      nebula(650, 480, 200, "rgba(14, 165, 233, 0.10)");
-    }
-    drawStars(lowQ ? 35 : 70, 1.2, 0.15, 0.45);
-    drawStars(lowQ ? 14 : 28, 2, 0.4, 0.7);
-    if (currentLevel === "dungeon") {
-      ctx.strokeStyle = "#312e81"; // Purple grid lines
+      // Nebula blobs drift very slowly; positions vary per theme
+      const drift = (frameCountRef.current * currentSpeed * 0.02) % (CANVAS_WIDTH + 400);
+      const seed = BACKGROUND_THEMES.indexOf(theme) * 173;
+      const wrapX = (x: number) => {
+        let v = (x - drift) % (CANVAS_WIDTH + 400);
+        if (v < -200) v += CANVAS_WIDTH + 400;
+        return v;
+      };
+      nebula(wrapX(150 + (seed % 300)), 110 + (seed % 90), 190, currentLevel === "dungeon" ? "rgba(147,51,234,0.16)" : theme.nebulaA);
+      nebula(wrapX(620 - (seed % 200)), 470 - (seed % 80), 210, currentLevel === "dungeon" ? "rgba(99,102,241,0.14)" : theme.nebulaB);
+      nebula(wrapX(420 + (seed % 160)), 300, 150, currentLevel === "dungeon" ? "rgba(76,29,149,0.14)" : theme.nebulaA);
+
+      // Distant planet, slowly drifting across the sky
+      const planetX = wrapX(660 - (seed % 240));
+      const planetY = 105 + (seed % 70);
+      const planetR = 34 + (seed % 18);
+      const planetGrad = ctx.createRadialGradient(
+        planetX - planetR * 0.4, planetY - planetR * 0.4, planetR * 0.15,
+        planetX, planetY, planetR,
+      );
+      planetGrad.addColorStop(0, currentLevel === "dungeon" ? "#c4b5fd" : theme.planetLight);
+      planetGrad.addColorStop(1, currentLevel === "dungeon" ? "#4c1d95" : theme.planetDark);
+      ctx.globalAlpha = 0.85;
+      // Atmosphere glow around the planet
+      const atmo = ctx.createRadialGradient(planetX, planetY, planetR * 0.9, planetX, planetY, planetR * 1.45);
+      atmo.addColorStop(0, theme.nebulaA.replace(/[\d.]+\)$/, "0.35)"));
+      atmo.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = atmo;
+      ctx.beginPath();
+      ctx.arc(planetX, planetY, planetR * 1.45, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = planetGrad;
+      ctx.beginPath();
+      ctx.arc(planetX, planetY, planetR, 0, Math.PI * 2);
+      ctx.fill();
+      // Surface bands
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(planetX, planetY, planetR, 0, Math.PI * 2);
+      ctx.clip();
+      ctx.fillStyle = "rgba(255,255,255,0.13)";
+      ctx.fillRect(planetX - planetR, planetY - planetR * 0.45, planetR * 2, planetR * 0.22);
+      ctx.fillRect(planetX - planetR, planetY + planetR * 0.12, planetR * 2, planetR * 0.3);
+      ctx.restore();
+      if (theme.ring) {
+        ctx.strokeStyle = "rgba(255,255,255,0.4)";
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.ellipse(planetX, planetY + planetR * 0.12, planetR * 1.55, planetR * 0.36, -0.18, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+
+      // Stars sit behind the scenery
+      drawStars(70, 1.2, 0.15, 0.45);
+      drawStars(28, 2, 0.4, 0.7);
+
+      // Stage scenery like a fighting-game arena: two parallax
+      // silhouette layers that scroll at different speeds
+      const sceneRand = (n: number) => {
+        const v = Math.sin(n * 127.1 + seed * 0.37) * 43758.5453;
+        return v - Math.floor(v);
+      };
+      const scene = currentLevel === "dungeon" ? "castle" : theme.scene;
+      const layerScroll = (speedFactor: number, span: number) =>
+        (frameCountRef.current * currentSpeed * speedFactor) % span;
+      const drawSceneLayer = (speedFactor: number, baseY: number, color: string, scale: number, layerSeed: number) => {
+        const span = scene === "space" ? 280 : 160;
+        const off = layerScroll(speedFactor, span);
+        ctx.fillStyle = color;
+        for (let i = -1; i < CANVAS_WIDTH / span + 1; i++) {
+          const idx = Math.floor(frameCountRef.current * currentSpeed * speedFactor / span) + i;
+          const x = i * span - off;
+          const r1 = sceneRand(idx * 3 + layerSeed);
+          const r2 = sceneRand(idx * 7 + layerSeed + 40);
+          const r3 = sceneRand(idx * 11 + layerSeed + 80);
+          if (scene === "city") {
+            const bw = 52 + r1 * 46;
+            const bh = (90 + r2 * 150) * scale;
+            ctx.fillRect(x + 14, baseY - bh, bw, bh);
+            ctx.fillRect(x + 14 + bw * 0.3, baseY - bh - 12 * scale, bw * 0.4, 12 * scale);
+            // Lit windows
+            ctx.fillStyle = "rgba(253,224,71,0.75)";
+            for (let wy = 0; wy < 6; wy++) {
+              for (let wx = 0; wx < 3; wx++) {
+                if (sceneRand(idx * 31 + wy * 3 + wx + layerSeed) > 0.45) {
+                  ctx.fillRect(x + 22 + wx * (bw / 3.2), baseY - bh + 12 + wy * (bh / 7), 5, 7);
+                }
+              }
+            }
+            ctx.fillStyle = color;
+          } else if (scene === "castle") {
+            const tw = 34 + r1 * 18;
+            const th = (110 + r2 * 120) * scale;
+            ctx.fillRect(x + 30, baseY - th, tw, th);
+            // Battlements
+            for (let b = 0; b < 4; b++) ctx.fillRect(x + 30 + b * (tw / 4), baseY - th - 9 * scale, tw / 6, 9 * scale);
+            // Cone roof on some towers
+            if (r3 > 0.45) {
+              ctx.beginPath();
+              ctx.moveTo(x + 26, baseY - th - 8 * scale);
+              ctx.lineTo(x + 30 + tw / 2, baseY - th - 44 * scale);
+              ctx.lineTo(x + 34 + tw, baseY - th - 8 * scale);
+              ctx.closePath();
+              ctx.fill();
+            }
+            ctx.fillRect(x + 30 + tw, baseY - th * 0.55, 62, th * 0.55);
+            // Torch window
+            ctx.fillStyle = "rgba(251,191,36,0.9)";
+            ctx.fillRect(x + 30 + tw / 2 - 3, baseY - th + 26 * scale, 6, 10);
+            ctx.fillStyle = color;
+          } else if (scene === "forest") {
+            // Rolling hill
+            ctx.beginPath();
+            ctx.ellipse(x + span / 2, baseY + 30 * scale, span * 0.72, 62 * scale, 0, Math.PI, 0);
+            ctx.fill();
+            // Pine trees
+            for (let tIdx = 0; tIdx < 3; tIdx++) {
+              const tx = x + 24 + tIdx * 52 + sceneRand(idx * 13 + tIdx + layerSeed) * 18;
+              const th = (58 + sceneRand(idx * 17 + tIdx + layerSeed) * 52) * scale;
+              const ty = baseY - 16 * scale;
+              ctx.fillRect(tx - 2.5, ty - th * 0.22, 5, th * 0.22);
+              for (let tier = 0; tier < 3; tier++) {
+                const tw2 = (30 - tier * 7) * scale;
+                const tyy = ty - th * 0.18 - tier * th * 0.26;
+                ctx.beginPath();
+                ctx.moveTo(tx - tw2 / 2, tyy);
+                ctx.lineTo(tx, tyy - th * 0.38);
+                ctx.lineTo(tx + tw2 / 2, tyy);
+                ctx.closePath();
+                ctx.fill();
+              }
+            }
+          } else if (scene === "ice") {
+            // Snow peaks
+            const ph = (100 + r2 * 130) * scale;
+            ctx.beginPath();
+            ctx.moveTo(x - 10, baseY);
+            ctx.lineTo(x + span * (0.35 + r1 * 0.2), baseY - ph);
+            ctx.lineTo(x + span + 10, baseY);
+            ctx.closePath();
+            ctx.fill();
+            // Snow cap
+            ctx.fillStyle = "rgba(240,249,255,0.85)";
+            const peakX = x + span * (0.35 + r1 * 0.2);
+            ctx.beginPath();
+            ctx.moveTo(peakX - 17 * scale, baseY - ph + 26 * scale);
+            ctx.lineTo(peakX, baseY - ph);
+            ctx.lineTo(peakX + 17 * scale, baseY - ph + 26 * scale);
+            ctx.lineTo(peakX + 6 * scale, baseY - ph + 18 * scale);
+            ctx.lineTo(peakX, baseY - ph + 25 * scale);
+            ctx.lineTo(peakX - 7 * scale, baseY - ph + 17 * scale);
+            ctx.closePath();
+            ctx.fill();
+            ctx.fillStyle = color;
+          } else if (scene === "volcano") {
+            const vh = (95 + r2 * 105) * scale;
+            ctx.beginPath();
+            ctx.moveTo(x - 14, baseY);
+            ctx.lineTo(x + span * 0.42, baseY - vh);
+            ctx.lineTo(x + span * 0.58, baseY - vh);
+            ctx.lineTo(x + span + 14, baseY);
+            ctx.closePath();
+            ctx.fill();
+            // Lava cap + flowing streaks
+            ctx.fillStyle = "rgba(249,115,22,0.95)";
+            ctx.fillRect(x + span * 0.42, baseY - vh, span * 0.16, 5);
+            ctx.strokeStyle = "rgba(251,146,60,0.55)";
+            ctx.lineWidth = 3;
+            for (let sIdx = 0; sIdx < 3; sIdx++) {
+              const sx = x + span * (0.44 + sIdx * 0.05 + r3 * 0.03);
+              ctx.beginPath();
+              ctx.moveTo(sx, baseY - vh + 4);
+              ctx.quadraticCurveTo(sx - 5 + sIdx * 5, baseY - vh * 0.72, sx - 9 + sIdx * 9, baseY - vh * 0.45);
+              ctx.stroke();
+            }
+            ctx.fillStyle = color;
+          } else {
+            // space: station modules and asteroids
+            const sy = 70 + r1 * 130;
+            const sw = 58 + r2 * 40;
+            ctx.fillRect(x + 20, sy, sw, 17 * scale);
+            ctx.fillRect(x + 20 + sw * 0.32, sy - 13 * scale, sw * 0.36, 13 * scale);
+            // Solar panels
+            ctx.fillStyle = "rgba(56,130,246,0.8)";
+            ctx.fillRect(x + 2, sy + 2, 16, 12 * scale);
+            ctx.fillRect(x + 22 + sw, sy + 2, 16, 12 * scale);
+            ctx.fillStyle = color;
+            // Station lights
+            ctx.fillStyle = "rgba(253,224,71,0.9)";
+            for (let li = 0; li < 4; li++) ctx.fillRect(x + 27 + li * (sw / 4), sy + 6 * scale, 4, 4);
+            ctx.fillStyle = color;
+            // Asteroid
+            const ax = x + 40 + r3 * 80;
+            const ay = 300 + r2 * 170;
+            const ar = (9 + r1 * 13) * scale;
+            ctx.beginPath();
+            for (let k = 0; k < 7; k++) {
+              const a = (k / 7) * Math.PI * 2;
+              const rr = ar * (0.72 + sceneRand(idx * 19 + k + layerSeed) * 0.45);
+              const px = ax + Math.cos(a) * rr;
+              const py = ay + Math.sin(a) * rr;
+              if (k === 0) ctx.moveTo(px, py);
+              else ctx.lineTo(px, py);
+            }
+            ctx.closePath();
+            ctx.fill();
+          }
+        }
+      };
+      // Far layer (lighter, slower) then near layer (darker, faster)
+      const farColor = currentLevel === "dungeon" ? "rgba(124,58,237,0.32)" : scene === "space" ? "rgba(71,85,105,0.5)" : theme.pillarMid + "38";
+      const nearColor = currentLevel === "dungeon" ? "rgba(76,29,149,0.62)" : scene === "space" ? "rgba(100,116,139,0.72)" : theme.pillarMid + "66";
+      drawSceneLayer(0.06, CANVAS_HEIGHT, farColor, 0.72, 3);
+      // Atmospheric haze between the layers for depth
+      const haze = ctx.createLinearGradient(0, CANVAS_HEIGHT * 0.45, 0, CANVAS_HEIGHT);
+      haze.addColorStop(0, "rgba(255,255,255,0)");
+      haze.addColorStop(1, theme.nebulaA.replace(/[\d.]+\)$/, "0.20)"));
+      ctx.fillStyle = haze;
+      ctx.fillRect(0, CANVAS_HEIGHT * 0.45, CANVAS_WIDTH, CANVAS_HEIGHT * 0.55);
+      drawSceneLayer(0.14, CANVAS_HEIGHT, nearColor, 1, 57);
+
+      // Aurora ribbons on the ice stage
+      if (scene === "ice") {
+        for (let band = 0; band < 3; band++) {
+          ctx.beginPath();
+          for (let x = 0; x <= CANVAS_WIDTH; x += 16) {
+            const y = 58 + band * 26 + Math.sin(x * 0.008 + frameCountRef.current * 0.012 + band * 1.7) * 20;
+            if (x === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.strokeStyle = band === 1 ? "rgba(74,222,128,0.30)" : "rgba(45,212,191,0.22)";
+          ctx.lineWidth = 13 - band * 3;
+          ctx.lineCap = "round";
+          ctx.stroke();
+        }
+        ctx.lineCap = "butt";
+      }
+
+      // Occasional shooting star
+      const shootCycle = frameCountRef.current % 420;
+      if (shootCycle < 26) {
+        const sx = CANVAS_WIDTH - shootCycle * 26 - (seed % 200);
+        const sy = 40 + (seed % 90) + shootCycle * 9;
+        const tail = ctx.createLinearGradient(sx, sy, sx + 90, sy - 32);
+        tail.addColorStop(0, "rgba(255,255,255,0.95)");
+        tail.addColorStop(1, "rgba(255,255,255,0)");
+        ctx.strokeStyle = tail;
+        ctx.lineWidth = 2.4;
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(sx + 90, sy - 32);
+        ctx.stroke();
+        ctx.lineCap = "butt";
+      }
+
+      // Ambient weather particles per stage: snow, embers,
+      // fireflies, petals, sparks or drifting dust
+      const weather: Record<string, { color: string; fall: number; sway: number; size: number }> = {
+        ice: { color: "rgba(240,249,255,0.9)", fall: 0.9, sway: 14, size: 2 },
+        volcano: { color: "rgba(251,146,60,0.95)", fall: -0.7, sway: 10, size: 2 },
+        forest: { color: "rgba(190,242,100,0.95)", fall: 0.25, sway: 22, size: 2.2 },
+        city: { color: "rgba(249,168,212,0.85)", fall: 0.6, sway: 18, size: 2.4 },
+        castle: { color: "rgba(196,181,253,0.85)", fall: 0.4, sway: 12, size: 1.8 },
+        space: { color: "rgba(186,230,253,0.8)", fall: 0.15, sway: 6, size: 1.6 },
+      };
+      const wCfg = weather[scene];
+      for (let i = 0; i < 42; i++) {
+        const speed = 0.6 + sceneRand(i * 3 + 7) * 0.9;
+        const fallDist = frameCountRef.current * wCfg.fall * speed;
+        let py = (sceneRand(i * 7 + 1) * CANVAS_HEIGHT + fallDist) % CANVAS_HEIGHT;
+        if (py < 0) py += CANVAS_HEIGHT;
+        const px =
+          ((sceneRand(i * 11 + 5) * CANVAS_WIDTH -
+            frameCountRef.current * currentSpeed * 0.25 * speed) %
+            CANVAS_WIDTH + CANVAS_WIDTH) % CANVAS_WIDTH +
+          Math.sin(frameCountRef.current * 0.03 + i * 1.9) * wCfg.sway * 0.4;
+        const blink = scene === "forest" ? 0.35 + 0.65 * Math.abs(Math.sin(frameCountRef.current * 0.04 + i * 2.3)) : 0.75;
+        ctx.globalAlpha = blink;
+        ctx.fillStyle = wCfg.color;
+        ctx.beginPath();
+        ctx.arc(px, py, wCfg.size * (0.7 + sceneRand(i * 13) * 0.7), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+
+      // Foreground silhouette strip rushing past at the bottom
+      ctx.fillStyle = "rgba(2,6,18,0.55)";
+      ctx.beginPath();
+      ctx.moveTo(0, CANVAS_HEIGHT);
+      const fgOff = (frameCountRef.current * currentSpeed * 0.55) % 120;
+      for (let x = -120; x <= CANVAS_WIDTH + 120; x += 30) {
+        const idx = Math.floor((x + frameCountRef.current * currentSpeed * 0.55) / 30);
+        const fy = CANVAS_HEIGHT - 8 - sceneRand(idx * 3 + 99) * 22;
+        ctx.lineTo(x - fgOff + 120, fy);
+      }
+      ctx.lineTo(CANVAS_WIDTH, CANVAS_HEIGHT);
+      ctx.closePath();
+      ctx.fill();
     } else {
-      ctx.strokeStyle = "#1e293b";
+      drawStars(35, 1.2, 0.15, 0.45);
+      drawStars(14, 2, 0.4, 0.7);
+    }
+    if (currentLevel === "dungeon") {
+      ctx.strokeStyle = "rgba(124,58,237,0.18)";
+    } else {
+      ctx.strokeStyle = theme.grid;
     }
     ctx.lineWidth = 2;
     const offset = (frameCountRef.current * currentSpeed) % 100;
@@ -1810,22 +2098,96 @@ export default function Game() {
       }
     });
 
-    // Obstacles
+    // Obstacles (colors and pattern follow the background theme)
+    const obsTheme = currentLevel === "dungeon"
+      ? { pillarLight: "#a78bfa", pillarMid: "#6d28d9", pillarDark: "#4c1d95", accent: "#c4b5fd", pattern: "crystal" as const }
+      : theme;
+    const drawPillarPattern = (obs: { x: number; y: number; width: number; height: number }) => {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(obs.x, obs.y, obs.width, obs.height);
+      ctx.clip();
+      ctx.strokeStyle = "rgba(255,255,255,0.28)";
+      ctx.fillStyle = "rgba(255,255,255,0.28)";
+      ctx.lineWidth = 2;
+      if (obsTheme.pattern === "stripes") {
+        for (let y = obs.y - obs.width; y < obs.y + obs.height; y += 22) {
+          ctx.beginPath();
+          ctx.moveTo(obs.x, y + obs.width);
+          ctx.lineTo(obs.x + obs.width, y);
+          ctx.stroke();
+        }
+      } else if (obsTheme.pattern === "crystal") {
+        for (let y = obs.y + 14; y < obs.y + obs.height; y += 34) {
+          ctx.beginPath();
+          ctx.moveTo(obs.x + obs.width / 2, y - 11);
+          ctx.lineTo(obs.x + obs.width - 5, y);
+          ctx.lineTo(obs.x + obs.width / 2, y + 11);
+          ctx.lineTo(obs.x + 5, y);
+          ctx.closePath();
+          ctx.stroke();
+        }
+      } else if (obsTheme.pattern === "waves") {
+        for (let y = obs.y + 12; y < obs.y + obs.height; y += 26) {
+          ctx.beginPath();
+          for (let x = 0; x <= obs.width; x += 4) {
+            const yy = y + Math.sin((x / obs.width) * Math.PI * 2) * 4;
+            if (x === 0) ctx.moveTo(obs.x + x, yy);
+            else ctx.lineTo(obs.x + x, yy);
+          }
+          ctx.stroke();
+        }
+      } else if (obsTheme.pattern === "dots") {
+        for (let y = obs.y + 12; y < obs.y + obs.height; y += 24) {
+          for (const fx of [0.28, 0.72]) {
+            ctx.beginPath();
+            ctx.arc(obs.x + obs.width * fx, y, 3, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+      } else if (obsTheme.pattern === "diamonds") {
+        for (let y = obs.y + 13; y < obs.y + obs.height; y += 26) {
+          ctx.beginPath();
+          ctx.moveTo(obs.x + obs.width / 2, y - 8);
+          ctx.lineTo(obs.x + obs.width / 2 + 7, y);
+          ctx.lineTo(obs.x + obs.width / 2, y + 8);
+          ctx.lineTo(obs.x + obs.width / 2 - 7, y);
+          ctx.closePath();
+          ctx.fill();
+        }
+      } else {
+        // hex
+        for (let y = obs.y + 13; y < obs.y + obs.height; y += 26) {
+          ctx.beginPath();
+          for (let i = 0; i < 6; i++) {
+            const a = (i / 6) * Math.PI * 2 + Math.PI / 6;
+            const px = obs.x + obs.width / 2 + Math.cos(a) * 9;
+            const py = y + Math.sin(a) * 9;
+            if (i === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          }
+          ctx.closePath();
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    };
     obstaclesRef.current.forEach((obs) => {
       ctx.save();
       if (obs.type === "moving") {
         const mg = ctx.createLinearGradient(obs.x, obs.y, obs.x, obs.y + obs.height);
-        mg.addColorStop(0, "#67e8f9");
-        mg.addColorStop(0.5, "#06b6d4");
-        mg.addColorStop(1, "#0e7490");
+        mg.addColorStop(0, obsTheme.accent);
+        mg.addColorStop(0.5, obsTheme.pillarMid);
+        mg.addColorStop(1, obsTheme.pillarDark);
         ctx.fillStyle = mg;
-        ctx.shadowColor = "#06b6d4";
+        ctx.shadowColor = obsTheme.accent;
         ctx.shadowBlur = 12 * sb;
         ctx.fillRect(obs.x, obs.y, obs.width, obs.height);
         ctx.shadowBlur = 0;
+        drawPillarPattern(obs);
         ctx.fillStyle = "rgba(255, 255, 255, 0.35)";
         ctx.fillRect(obs.x, obs.y, 3, obs.height);
-        ctx.fillStyle = "#a5f3fc";
+        ctx.fillStyle = "#ffffff";
         ctx.font = "bold 20px monospace";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
@@ -1843,30 +2205,34 @@ export default function Game() {
         ctx.textAlign = "left";
         ctx.textBaseline = "alphabetic";
       } else if (obs.type === "laser") {
-        // Emitter pods at top and bottom edges
-        ctx.fillStyle = "#f97316";
-        ctx.shadowColor = "#f97316";
+        // Emitter pods at top and bottom edges (theme accent)
+        ctx.fillStyle = obsTheme.accent;
+        ctx.shadowColor = obsTheme.accent;
         ctx.shadowBlur = 10 * sb;
         ctx.fillRect(obs.x - 3, 0, obs.width + 6, 20);
         ctx.fillRect(obs.x - 3, CANVAS_HEIGHT - 20, obs.width + 6, 20);
+        ctx.shadowBlur = 0;
+        ctx.fillStyle = obsTheme.pillarDark;
+        ctx.fillRect(obs.x - 3, 14, obs.width + 6, 3);
+        ctx.fillRect(obs.x - 3, CANVAS_HEIGHT - 17, obs.width + 6, 3);
         if (obs.laserActive) {
           const pulse = 0.55 + 0.45 * Math.sin((frameCountRef.current || 0) * 0.35);
           ctx.save();
           ctx.globalAlpha = pulse;
-          ctx.fillStyle = "#ef4444";
-          ctx.shadowColor = "#ef4444";
+          ctx.fillStyle = obsTheme.pillarMid;
+          ctx.shadowColor = obsTheme.pillarMid;
           ctx.shadowBlur = 20 * sb;
           ctx.fillRect(obs.x, 20, obs.width - 4, CANVAS_HEIGHT - 40);
           // White-hot core inside the beam
           ctx.shadowBlur = 0;
           ctx.globalAlpha = pulse * 0.85;
-          ctx.fillStyle = "#fef9c3";
+          ctx.fillStyle = "#ffffff";
           ctx.fillRect(obs.x + 5, 20, obs.width - 14, CANVAS_HEIGHT - 40);
           ctx.restore();
         } else if ((obs.laserTimer || 0) >= 55) {
-          // Telegraph: dashed orange warning line before beam turns on
+          // Telegraph: dashed warning line before beam turns on
           ctx.save();
-          ctx.strokeStyle = "#f97316";
+          ctx.strokeStyle = obsTheme.accent;
           ctx.lineWidth = 2;
           ctx.setLineDash([6, 6]);
           ctx.strokeRect(obs.x + 2, 20, obs.width - 8, CANVAS_HEIGHT - 40);
@@ -1875,8 +2241,11 @@ export default function Game() {
       } else if (obs.type === "homing_missile") {
         // Rocket shape (also shown while it waits at the right edge
         // before launching, so the player can see it coming)
-        ctx.fillStyle = "#f43f5e";
-        ctx.shadowColor = "#f43f5e";
+        const missileGrad = ctx.createLinearGradient(obs.x, obs.y, obs.x, obs.y + obs.height);
+        missileGrad.addColorStop(0, obsTheme.pillarLight);
+        missileGrad.addColorStop(1, obsTheme.pillarDark);
+        ctx.fillStyle = missileGrad;
+        ctx.shadowColor = obsTheme.pillarMid;
         ctx.shadowBlur = 12 * sb;
         ctx.beginPath();
         ctx.moveTo(obs.x + obs.width, obs.y + obs.height / 2);
@@ -1885,26 +2254,32 @@ export default function Game() {
         ctx.lineTo(obs.x + obs.width * 0.35, obs.y + obs.height);
         ctx.closePath();
         ctx.fill();
-        ctx.fillStyle = "#fbbf24";
+        ctx.shadowBlur = 0;
+        ctx.fillStyle = obsTheme.accent;
         ctx.beginPath();
         ctx.arc(obs.x + obs.width * 0.6, obs.y + obs.height / 2, 4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#ffffff";
+        ctx.beginPath();
+        ctx.arc(obs.x + obs.width * 0.6 - 1.2, obs.y + obs.height / 2 - 1.2, 1.4, 0, Math.PI * 2);
         ctx.fill();
       } else if (currentLevel === "dungeon") {
         // Dungeon obstacles (e.g., stone pillars or magical barriers)
         const dg = ctx.createLinearGradient(obs.x, obs.y, obs.x, obs.y + obs.height);
-        dg.addColorStop(0, "#a78bfa");
-        dg.addColorStop(0.5, "#6d28d9");
-        dg.addColorStop(1, "#4c1d95");
+        dg.addColorStop(0, obsTheme.pillarLight);
+        dg.addColorStop(0.5, obsTheme.pillarMid);
+        dg.addColorStop(1, obsTheme.pillarDark);
         ctx.fillStyle = dg;
-        ctx.shadowColor = "#6d28d9";
+        ctx.shadowColor = obsTheme.pillarMid;
         ctx.shadowBlur = 15 * sb;
         ctx.fillRect(obs.x, obs.y, obs.width, obs.height);
         ctx.shadowBlur = 0;
+        drawPillarPattern(obs);
         ctx.fillStyle = "rgba(255, 255, 255, 0.3)";
         ctx.fillRect(obs.x, obs.y, 3, obs.height);
 
         // Add some "runes" or details
-        ctx.fillStyle = "#a78bfa";
+        ctx.fillStyle = obsTheme.pillarLight;
         ctx.font = "16px monospace";
         ctx.fillText(
           "CSIE",
@@ -1913,16 +2288,26 @@ export default function Game() {
         );
       } else {
         const og = ctx.createLinearGradient(obs.x, obs.y, obs.x, obs.y + obs.height);
-        og.addColorStop(0, "#f87171");
-        og.addColorStop(0.5, "#dc2626");
-        og.addColorStop(1, "#991b1b");
+        og.addColorStop(0, obsTheme.pillarLight);
+        og.addColorStop(0.5, obsTheme.pillarMid);
+        og.addColorStop(1, obsTheme.pillarDark);
         ctx.fillStyle = og;
-        ctx.shadowColor = "#ef4444";
+        ctx.shadowColor = obsTheme.pillarMid;
         ctx.shadowBlur = 10 * sb;
         ctx.fillRect(obs.x, obs.y, obs.width, obs.height);
         ctx.shadowBlur = 0;
+        drawPillarPattern(obs);
         ctx.fillStyle = "rgba(255, 255, 255, 0.35)";
         ctx.fillRect(obs.x, obs.y, 3, obs.height);
+        // 3D side face + inner shadow for depth
+        ctx.fillStyle = "rgba(0,0,0,0.28)";
+        ctx.fillRect(obs.x + obs.width - 7, obs.y, 7, obs.height);
+        ctx.fillStyle = "rgba(255,255,255,0.18)";
+        ctx.fillRect(obs.x + 3, obs.y, 2, obs.height);
+        // Bright cap on the gap-facing edge
+        ctx.fillStyle = obsTheme.accent;
+        if (obs.y <= 0) ctx.fillRect(obs.x, obs.y + obs.height - 4, obs.width, 4);
+        else ctx.fillRect(obs.x, obs.y, obs.width, 4);
       }
       ctx.restore();
     });
@@ -2308,6 +2693,23 @@ export default function Game() {
       }
     }
 
+    // Cinematic vignette + soft top light
+    if (!lowQ) {
+      const vignette = ctx.createRadialGradient(
+        CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2, CANVAS_HEIGHT * 0.42,
+        CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2, CANVAS_WIDTH * 0.72,
+      );
+      vignette.addColorStop(0, "rgba(0,0,0,0)");
+      vignette.addColorStop(1, "rgba(0,0,0,0.42)");
+      ctx.fillStyle = vignette;
+      ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+      const topLight = ctx.createLinearGradient(0, 0, 0, CANVAS_HEIGHT * 0.4);
+      topLight.addColorStop(0, theme.nebulaA.replace(/[\d.]+\)$/, "0.13)"));
+      topLight.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = topLight;
+      ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT * 0.4);
+    }
+
     // Draw teleport animation
     if (teleportAnimRef.current.active) {
       const { timer, x, y, targetY } = teleportAnimRef.current;
@@ -2520,8 +2922,8 @@ export default function Game() {
     >
       <canvas
         ref={canvasRef}
-        width={CANVAS_WIDTH}
-        height={CANVAS_HEIGHT}
+        width={CANVAS_WIDTH * Math.min(window.devicePixelRatio || 1, 2)}
+        height={CANVAS_HEIGHT * Math.min(window.devicePixelRatio || 1, 2)}
         className="w-full h-full block cursor-pointer touch-none"
         onPointerDown={handlePointerDown}
         onPointerUp={handlePointerUp}
@@ -2822,6 +3224,69 @@ export default function Game() {
             </p>
           )}
 
+          {gameConfig?.announcement && (
+            <div className="mb-4 px-5 py-2 rounded-full bg-amber-500/15 border border-amber-400/50 text-amber-200 text-sm font-bold pointer-events-none">
+              📢 {gameConfig.announcement}
+            </div>
+          )}
+          {gameConfig?.event.eventName && (
+            <div className="mb-4 px-5 py-2 rounded-full bg-fuchsia-500/15 border border-fuchsia-400/50 text-fuchsia-200 text-sm font-bold pointer-events-none">
+              🎉 活動：{gameConfig.event.eventName}
+              {gameConfig.event.coinMultiplier > 1 &&
+                `（金幣 ${gameConfig.event.coinMultiplier} 倍）`}
+            </div>
+          )}
+
+          <div className="flex flex-col items-center gap-3 mb-6 pointer-events-auto">
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                startDailyChallenge();
+              }}
+              className="bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-900 px-8 py-3 rounded-full font-black text-lg transition-all hover:scale-105 cursor-pointer"
+            >
+              📅 每日挑戰
+              {dailyChallenge ? `（${dailyChallenge.date}）` : ""}
+            </button>
+            {dailyChallenge && dailyChallenge.rows.length > 0 && (
+              <div className="bg-slate-800/70 border border-slate-700 rounded-xl px-5 py-3 text-sm">
+                <div className="text-amber-300 font-bold mb-1">今日挑戰前 10 名</div>
+                {dailyChallenge.rows.map((r, i) => (
+                  <div key={i} className="flex justify-between gap-8 text-slate-300">
+                    <span>{i + 1}. {r.playerName}</span>
+                    <span className="font-mono font-bold text-white">{r.score.toLocaleString()}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+            {profile && (
+              <div className="bg-slate-800/70 border border-slate-700 rounded-xl px-5 py-3 text-sm text-slate-300">
+                <div className="text-cyan-300 font-bold">
+                  {profile.name}｜最佳 {profile.best_score.toLocaleString()} 分｜
+                  {profile.games} 局｜金幣 {profile.coins_total}
+                </div>
+                <div className="mt-1 flex flex-wrap gap-1 justify-center">
+                  {ACHIEVEMENT_DEFS.map((a) => {
+                    const unlocked = profile.achievements.includes(a.id);
+                    return (
+                      <span
+                        key={a.id}
+                        title={a.desc}
+                        className={
+                          unlocked
+                            ? "px-2 py-0.5 rounded-full bg-yellow-500/20 border border-yellow-400/60 text-yellow-200 text-xs font-bold"
+                            : "px-2 py-0.5 rounded-full bg-slate-700/50 border border-slate-600 text-slate-500 text-xs"
+                        }
+                      >
+                        {unlocked ? "🏆" : "🔒"} {a.label}
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
           <div className="absolute top-6 right-6 flex gap-3">
             <button
               onClick={(e) => {
@@ -2901,25 +3366,61 @@ export default function Game() {
                         <strong>電腦版：</strong>按住{" "}
                         <code>空白鍵 (Space)</code> 或 <code>滑鼠左鍵</code>{" "}
                         讓飛船上升，放開則會依重力下降。按{" "}
-                        <code>P 鍵</code> 可暫停／繼續遊戲。
+                        <code>P 鍵</code> 可暫停／繼續遊戲，畫面右上角也有暫停和全螢幕按鈕。
                       </li>
                       <li>
                         <strong>手機/平板版：</strong>
-                        點擊並按住螢幕任何地方讓飛船上升，放開則會下降。
+                        點擊並按住螢幕任何地方讓飛船上升，放開則會下降。把手機轉橫的玩，遊戲會填滿整個螢幕。
+                      </li>
+                      <li>
+                        開局有短暫的「GET READY!」準備時間，先看清楚障礙物再衝。
                       </li>
                     </ul>
                   </section>
 
                   <section>
                     <h3 className="text-xl font-bold text-emerald-400 mb-2">
-                      遊戲目標與新機制
+                      遊戲目標與計分
+                    </h3>
+                    <ul className="list-disc pl-5 space-y-2">
+                      <li>避開所有障礙物，飛得越遠分數越高，撞到障礙物或飛出畫面上下邊界遊戲就結束。</li>
+                      <li><strong>金幣：</strong>每顆 100 分，吃金幣會累積連擊（Combo）。</li>
+                      <li><strong>連擊倍率：</strong>連擊 3 次 1.5 倍、6 次 2 倍、10 次 2.5 倍、15 次 3 倍，太久沒吃金幣連擊會歸零。</li>
+                      <li><strong>獎盃：</strong>直接加 1000 分（雙倍分數期間 2000 分）。</li>
+                      <li><strong>摧毀障礙物：</strong>用護盾、衝刺、無敵星撞碎或子彈擊碎，每個加 50 分。</li>
+                      <li><strong>段位：</strong>銅牌 Bronze → 銀牌 Silver（1000 分）→ 金牌 Gold（3000 分）→ 白金 Platinum（6000 分）→ 鑽石 Diamond（10000 分）→ 大師 Master（15000 分）→ 宗師 Grandmaster（25000 分）。</li>
+                    </ul>
+                  </section>
+
+                  <section>
+                    <h3 className="text-xl font-bold text-emerald-400 mb-2">
+                      障礙物與敵人
+                    </h3>
+                    <ul className="list-disc pl-5 space-y-2">
+                      <li><strong>柱子：</strong>上下兩根柱子中間有缺口，從缺口穿過去。柱子的顏色和花紋會跟著背景場景改變。</li>
+                      <li><strong>移動柱：</strong>1500 分之後出現，會上下移動，柱子上的箭頭會指出它移動的方向。</li>
+                      <li><strong>雷射門：</strong>每 3000 分來一道。先出現虛線警告，接著雷射光束打開，上下兩端的發射器也不能碰，要抓時機通過。</li>
+                      <li><strong>追蹤飛彈：</strong>會停在畫面右邊等一下再發射，然後追著你的飛船飛，要上下閃開或用道具摧毀它。</li>
+                      <li><strong>Boss：</strong>只有困難（Hard）以上的關卡才有，每 2000 分出現一隻，會發射子彈。用武器或飛彈攻擊它，血量越低顏色越紅，擊敗可獲得大量分數。</li>
+                    </ul>
+                  </section>
+
+                  <section>
+                    <h3 className="text-xl font-bold text-emerald-400 mb-2">
+                      隨機背景場景
                     </h3>
                     <p>
-                      避開所有紅色的障礙物，盡可能飛得更遠來獲得高分！碰到障礙物遊戲就會結束。連續吃金幣或擊碎障礙物可以累積連擊（Combo），連擊越高分數倍率越高；只有困難(Hard)以上的關卡才會出現
-                      Boss，每 2000 分一隻，擊敗 Boss
-                      可獲得大量分數與獎勵。雷射門每 3000 分來一道，移動柱要
-                      1500 分之後才會出現。
+                      每一局開始會隨機換一個場景，障礙物的顏色和花紋也會跟著變：
                     </p>
+                    <ul className="list-disc pl-5 space-y-2 mt-2">
+                      <li><strong>深空藍：</strong>太空站和隕石，紅色斜紋柱。</li>
+                      <li><strong>紫色星雲：</strong>城堡塔樓，紫色水晶紋柱。</li>
+                      <li><strong>青綠極光：</strong>雪山和極光，會下雪，青綠波浪紋柱。</li>
+                      <li><strong>夕陽橘：</strong>火山和岩漿，飄著火星，橘色圓點紋柱。</li>
+                      <li><strong>粉紅星雲：</strong>城市大樓亮著窗燈，飄著花瓣，粉紅菱形紋柱。</li>
+                      <li><strong>翡翠星系：</strong>森林山丘和松樹，有螢火蟲，綠色六角紋柱。</li>
+                      <li><strong>地城模式：</strong>固定紫色城堡場景，柱子上有 CSIE 符文。</li>
+                    </ul>
                   </section>
 
                   <section>
@@ -2927,6 +3428,15 @@ export default function Game() {
                       道具說明
                     </h3>
                     <ul className="space-y-3">
+                      <li className="flex items-center gap-3">
+                        <div className="w-8 h-8 rounded-full bg-yellow-400/20 border-2 border-yellow-400 flex items-center justify-center shrink-0">
+                          <Coins className="w-4 h-4 text-yellow-300" />
+                        </div>
+                        <div>
+                          <strong>金幣 (Coin)：</strong> 每顆 100
+                          分，連續吃可以累積連擊倍率，最高 3 倍。
+                        </div>
+                      </li>
                       <li className="flex items-center gap-3">
                         <div className="w-8 h-8 rounded-full bg-blue-500/20 border-2 border-blue-500 flex items-center justify-center shrink-0">
                           <Shield className="w-4 h-4 text-blue-400" />
@@ -3012,20 +3522,46 @@ export default function Game() {
 
                   <section>
                     <h3 className="text-xl font-bold text-emerald-400 mb-2">
-                      遊戲模式
+                      遊戲模式與難度
                     </h3>
                     <ul className="list-disc pl-5 space-y-2">
-                      <li>
-                        <strong>單人模式：</strong>
-                        分為簡單(Easy)、普通(Medium)、困難(Hard)、專家(Expert)、瘋狂(Insane)以及地城(Dungeon)模式。難度越高，速度越快、障礙物越密集。
-                      </li>
+                      <li><strong>Easy 簡單：</strong>速度慢、障礙少，沒有 Boss，適合新手。</li>
+                      <li><strong>Medium 普通：</strong>速度中等，沒有 Boss。</li>
+                      <li><strong>Hard 困難：</strong>速度快，每 2000 分有 Boss。</li>
+                      <li><strong>Expert 專家：</strong>速度更快、障礙更密，有 Boss。</li>
+                      <li><strong>Insane 瘋狂：</strong>最快最密，有 Boss，挑戰極限。</li>
+                      <li><strong>CSIE Dungeon 地城：</strong>紫色城堡場景的特殊模式。</li>
                       <li>
                         <strong>多人模式 (Multiplayer)：</strong>
-                        可以建立房間並邀請朋友一起競速！首先到達設定終點線的玩家獲勝。
+                        可以建立房間並邀請朋友一起競速，首先到達終點線的玩家獲勝。
                       </li>
-                      <li>
-                        <strong>機庫 (Hangar)：</strong>可以選擇不同外觀的飛船。
-                      </li>
+                    </ul>
+                  </section>
+
+                  <section>
+                    <h3 className="text-xl font-bold text-emerald-400 mb-2">
+                      機庫：12 艘飛船
+                    </h3>
+                    <p>
+                      在機庫（Hangar）可以換飛船，每艘大小不同，大的比較容易撞到、小的比較靈活，選你喜歡的：
+                    </p>
+                    <ul className="list-disc pl-5 space-y-2 mt-2">
+                      <li>Classic Dart 經典飛鏢、Stealth Wing 匿蹤翼、UFO Saucer 飛碟、Pixel Box 像素方塊</li>
+                      <li>X-Fighter X 戰機、Space Shuttle 太空梭、Star Cruiser 星際巡洋艦、Needle Dart 針形飛鏢</li>
+                      <li>Rocket 火箭、Bat Wing 蝙蝠翼、Crystal Gem 水晶寶石、Ring Runner 光環跑者</li>
+                    </ul>
+                  </section>
+
+                  <section>
+                    <h3 className="text-xl font-bold text-emerald-400 mb-2">
+                      排行榜與紀錄
+                    </h3>
+                    <ul className="list-disc pl-5 space-y-2">
+                      <li><strong>全球排行榜：</strong>打完一局分數會自動送上排行榜，全世界玩家都看得到。</li>
+                      <li><strong>Daily Top 10：</strong>今天的前 10 名，每天重新計算。</li>
+                      <li><strong>Historical Top 10：</strong>歷史最高分前 10 名。</li>
+                      <li><strong>個人紀錄（History）：</strong>你自己的每一局成績會存在這台裝置上。</li>
+                      <li>主選單會顯示已經有多少位玩家挑戰過。</li>
                     </ul>
                   </section>
                 </div>
@@ -3445,6 +3981,36 @@ export default function Game() {
               {highScore}
             </span>
           </div>
+          <div className="flex gap-4 pointer-events-auto mb-4">
+            <button
+              onClick={async (e) => {
+                e.stopPropagation();
+                const id = await uploadReplay({
+                  seed: currentSeedRef.current,
+                  level: currentLevel,
+                  ship: currentShipRef.current,
+                  playerName: playerNameRef.current,
+                  score: scoreRef.current,
+                  inputs: replayInputsRef.current,
+                });
+                if (id) {
+                  const link = `${window.location.origin}${window.location.pathname}?replay=${id}`;
+                  setReplayLink(link);
+                  navigator.clipboard?.writeText(link).catch(() => {});
+                } else {
+                  alert("回放上傳失敗，請檢查網路後再試。");
+                }
+              }}
+              className="flex items-center gap-2 bg-fuchsia-600 hover:bg-fuchsia-500 text-white px-6 py-3 rounded-full font-bold transition-all hover:scale-105 cursor-pointer"
+            >
+              <span>🎬 分享回放</span>
+            </button>
+          </div>
+          {replayLink && (
+            <p className="text-fuchsia-200 text-xs mb-4 px-4 break-all pointer-events-auto select-all">
+              已複製回放連結：{replayLink}
+            </p>
+          )}
           <div className="flex gap-4 pointer-events-auto">
             <button
               onClick={(e) => {
@@ -3552,6 +4118,36 @@ export default function Game() {
               <span>SCREENSHOT</span>
             </button>
           </div>
+          <div className="flex gap-4 pointer-events-auto mb-4">
+            <button
+              onClick={async (e) => {
+                e.stopPropagation();
+                const id = await uploadReplay({
+                  seed: currentSeedRef.current,
+                  level: currentLevel,
+                  ship: currentShipRef.current,
+                  playerName: playerNameRef.current,
+                  score: scoreRef.current,
+                  inputs: replayInputsRef.current,
+                });
+                if (id) {
+                  const link = `${window.location.origin}${window.location.pathname}?replay=${id}`;
+                  setReplayLink(link);
+                  navigator.clipboard?.writeText(link).catch(() => {});
+                } else {
+                  alert("回放上傳失敗，請檢查網路後再試。");
+                }
+              }}
+              className="flex items-center gap-2 bg-fuchsia-600 hover:bg-fuchsia-500 text-white px-6 py-3 rounded-full font-bold transition-all hover:scale-105 cursor-pointer"
+            >
+              <span>🎬 分享回放</span>
+            </button>
+          </div>
+          {replayLink && (
+            <p className="text-fuchsia-200 text-xs mb-4 px-4 break-all pointer-events-auto select-all">
+              已複製回放連結：{replayLink}
+            </p>
+          )}
           <div className="flex gap-4 pointer-events-auto">
             <button
               onClick={(e) => {
@@ -3687,13 +4283,9 @@ export default function Game() {
                       onChange={(e) => {
                         const newGoal = parseInt(e.target.value);
                         setMultiplayerGoal(newGoal);
-                        const newState = {
-                          ...roomStateRef.current,
-                          goal: newGoal,
-                        };
-                        setRoomState(newState);
-                        roomStateRef.current = newState;
-                        broadcastState(newState);
+                        roomSocketRef.current?.send(
+                          JSON.stringify({ type: "set_goal", goal: newGoal }),
+                        );
                       }}
                       disabled={!isHostRef.current}
                       className="w-full bg-slate-800 border border-slate-600 rounded-lg px-4 py-2 text-white focus:outline-none focus:border-indigo-500 disabled:opacity-50"
