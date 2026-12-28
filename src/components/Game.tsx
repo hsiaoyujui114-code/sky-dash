@@ -2879,7 +2879,7 @@ export default function Game() {
 
       {/* Top HUD */}
       {gameState === "playing" && (
-        <div className="absolute top-0 left-0 w-full p-6 flex flex-col gap-4 pointer-events-none">
+        <div className="game-hud absolute top-0 left-0 w-full p-6 flex flex-col gap-4 pointer-events-none">
           <div className="flex justify-between items-start">
             <div className="flex flex-col gap-2">
               <div className="flex items-center gap-2">
@@ -3552,8 +3552,8 @@ export default function Game() {
 
       {/* Ship Select Screen (Hangar) */}
       {gameState === "ship_select" && (
-        <div className="absolute inset-0 bg-slate-900/95 backdrop-blur-md flex flex-col items-center justify-center p-8">
-          <div className="w-full max-w-3xl bg-slate-800 rounded-2xl border border-slate-700 flex flex-col">
+        <div className="absolute inset-0 bg-slate-900/95 backdrop-blur-md overflow-y-auto overflow-x-hidden touch-pan-y flex flex-col items-center p-3 sm:p-8" onPointerDown={(e)=>e.stopPropagation()}>
+          <div className="my-auto w-full max-w-3xl bg-slate-800 rounded-2xl border border-slate-700 flex flex-col shrink-0">
             <div className="flex justify-between items-center p-6 border-b border-slate-700">
               <h2 className="text-2xl font-bold text-white flex items-center gap-3">
                 <Plane className="w-6 h-6 text-emerald-400" />
@@ -3599,7 +3599,7 @@ export default function Game() {
 
       {/* Level Select Screen */}
       {gameState === "level_select" && (
-        <div className="absolute inset-0 bg-slate-900/90 backdrop-blur-md overflow-y-auto flex flex-col items-center p-8">
+        <div className="absolute inset-0 bg-slate-900/90 backdrop-blur-md overflow-y-auto overflow-x-hidden touch-pan-y flex flex-col items-center p-3 sm:p-8" onPointerDown={(e)=>e.stopPropagation()}>
           <div className="flex flex-col items-center w-full">
             <h2 className="text-4xl font-black text-white mb-8 tracking-tight sticky top-0 z-10">
               SELECT LEVEL
@@ -3705,7 +3705,7 @@ export default function Game() {
 
       {/* History Screen */}
       {gameState === "history" && (
-        <div className="absolute inset-0 bg-slate-900/95 backdrop-blur-md flex flex-col items-center justify-center p-8">
+        <div className="absolute inset-0 bg-slate-900/95 backdrop-blur-md overflow-y-auto overflow-x-hidden touch-pan-y flex flex-col items-center p-3 sm:p-8" onPointerDown={(e)=>e.stopPropagation()}>
           <div className="w-full max-w-2xl bg-slate-800 rounded-2xl border border-slate-700 flex flex-col h-[80%]">
             <div className="flex justify-between items-center p-6 border-b border-slate-700">
               <h2 className="text-2xl font-bold text-white flex items-center gap-3">
@@ -3767,7 +3767,7 @@ export default function Game() {
 
       {/* Leaderboard Screen */}
       {gameState === "leaderboard" && (
-        <div className="absolute inset-0 bg-slate-900/95 backdrop-blur-md flex flex-col items-center justify-center p-8">
+        <div className="absolute inset-0 bg-slate-900/95 backdrop-blur-md overflow-y-auto overflow-x-hidden touch-pan-y flex flex-col items-center p-3 sm:p-8" onPointerDown={(e)=>e.stopPropagation()}>
           <div className="w-full max-w-3xl bg-slate-800 rounded-2xl border border-slate-700 flex flex-col h-[80%]">
             <div className="flex justify-between items-center p-6 border-b border-slate-700">
               <h2 className="text-2xl font-bold text-white flex items-center gap-3">
