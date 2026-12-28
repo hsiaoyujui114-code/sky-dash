@@ -89,6 +89,7 @@ export default function Game() {
     BACKGROUND_THEMES[Math.floor(Math.random() * BACKGROUND_THEMES.length)],
   );
   const [showInstructions, setShowInstructions] = useState(false);
+  const [showItems, setShowItems] = useState(false);
   const [score, setScore] = useState(0);
   const [highScore, setHighScore] = useState(0);
   const [history, setHistory] = useState<ScoreRecord[]>([]);
@@ -122,6 +123,7 @@ export default function Game() {
   const [copiedWorldCode, setCopiedWorldCode] = useState(false);
   const [worldCodeInput, setWorldCodeInput] = useState("");
   const otherPlayersRef = useRef<Record<string, any>>({});
+  const respawnTimerRef = useRef(0); // frames left showing "Respawn"
 
   // Leaderboard states
   const [leaderboardData, setLeaderboardData] = useState<any[]>([]);
@@ -746,6 +748,7 @@ export default function Game() {
     const config = LEVELS[currentLevel];
 
     frameCountRef.current++;
+    if (respawnTimerRef.current > 0) respawnTimerRef.current--;
 
     if (bossBannerTimerRef.current > 0) {
       bossBannerTimerRef.current--;
@@ -1449,6 +1452,7 @@ export default function Game() {
           progress: scoreRef.current,
           y: player.y,
           trophies: trophiesRef.current,
+          respawn: respawnTimerRef.current > 0,
         }),
       );
     }
@@ -1473,7 +1477,8 @@ export default function Game() {
     scoreRef.current = checkpoint;
     setScore(checkpoint);
 
-    // Reset player
+    // Reset player to the respawn point (start position)
+    respawnTimerRef.current = 120; // show "Respawn" for 2 seconds
     playerRef.current.y = CANVAS_HEIGHT / 2;
     playerRef.current.vy = 0;
 
@@ -2444,6 +2449,15 @@ export default function Game() {
           ctx.closePath();
           ctx.fill();
 
+          // Respawn label
+          if (p.respawn) {
+            ctx.globalAlpha = 1;
+            ctx.fillStyle = "#fde047";
+            ctx.font = "bold 13px Arial";
+            ctx.textAlign = "center";
+            ctx.fillText("Respawn", 0, -playerRef.current.height - 16);
+            ctx.globalAlpha = 0.5;
+          }
           // Name tag
           ctx.fillStyle = "#fff";
           ctx.font = "10px Arial";
@@ -2541,6 +2555,18 @@ export default function Game() {
         ctx.strokeStyle = "rgba(147, 197, 253, 0.35)";
         ctx.lineWidth = 1.5;
         ctx.stroke();
+      }
+
+      // Respawn label above own ship (multiplayer)
+      if (respawnTimerRef.current > 0) {
+        ctx.save();
+        ctx.fillStyle = "#fde047";
+        ctx.font = "bold 16px Arial";
+        ctx.textAlign = "center";
+        ctx.shadowColor = "#000";
+        ctx.shadowBlur = 4;
+        ctx.fillText("Respawn", player.x + player.width / 2, player.y - 14);
+        ctx.restore();
       }
 
       // Draw Grace Period Indicator
@@ -2961,55 +2987,37 @@ export default function Game() {
                   <span>EXIT</span>
                 </button>
               </div>
-              <div className="flex gap-2 flex-wrap justify-end">
-                {powerups.shield > 0 && (
-                  <div className="px-3 py-2 rounded-lg border flex items-center gap-2 shield-active">
-                    <Shield className={`w-5 h-5 ${powerups.shield > 120 ? 'text-blue-400' : powerups.shield > 60 ? 'text-purple-400' : 'text-pink-400'}`} />
-                    <span className={`font-mono text-sm ${powerups.shield > 120 ? 'text-blue-300' : powerups.shield > 60 ? 'text-purple-300' : 'text-pink-300'}`}>
-                      {Math.ceil(powerups.shield / 60)}s
-                    </span>
-                  </div>
-                )}
-              {powerups.boost > 0 && (
-                <div className="bg-orange-500/20 px-3 py-2 rounded-lg border border-orange-500/50 flex items-center gap-2 animate-pulse">
-                  <Zap className="w-5 h-5 text-orange-400" />
-                  <span className="text-orange-300 font-mono text-sm">
-                    {Math.ceil(powerups.boost / 60)}s
-                  </span>
-                </div>
-              )}
-              {powerups.doubleScore > 0 && (
-                <div className="bg-yellow-500/20 px-3 py-2 rounded-lg border border-yellow-500/50 flex items-center gap-2 animate-pulse">
-                  <Star className="w-5 h-5 text-yellow-400" />
-                  <span className="text-yellow-300 font-mono text-sm">
-                    {Math.ceil(powerups.doubleScore / 60)}s
-                  </span>
-                </div>
-              )}
-              {powerups.weapon > 0 && (
-                <div className="bg-green-500/20 px-3 py-2 rounded-lg border border-green-500/50 flex items-center gap-2 animate-pulse">
-                  <Crosshair className="w-5 h-5 text-green-400" />
-                  <span className="text-green-300 font-mono text-sm">
-                    {Math.ceil(powerups.weapon / 60)}s
-                  </span>
-                </div>
-              )}
-              {powerups.star > 0 && (
-                <div className="bg-yellow-300/20 px-3 py-2 rounded-lg border border-yellow-300/50 flex items-center gap-2 animate-pulse">
-                  <Star className="w-5 h-5 text-yellow-300" />
-                  <span className="text-yellow-200 font-mono text-sm">
-                    {Math.ceil(powerups.star / 60)}s
-                  </span>
-                </div>
-              )}
-              {powerups.slow > 0 && (
-                <div className="bg-purple-500/20 px-3 py-2 rounded-lg border border-purple-500/50 flex items-center gap-2 animate-pulse">
-                  <History className="w-5 h-5 text-purple-400" />
-                  <span className="text-purple-300 font-mono text-sm">
-                    {Math.ceil(powerups.slow / 60)}s
-                  </span>
-                </div>
-              )}
+              {/* Active effects: icon + name + seconds + remaining bar */}
+              <div className="flex gap-2 flex-wrap justify-end pointer-events-none">
+                {[
+                  { key: "shield", label: "護盾", frames: powerups.shield, max: 600, Icon: Shield, chip: "bg-blue-500/20 border-blue-500/60", text: "text-blue-200", bar: "bg-blue-400" },
+                  { key: "boost", label: "衝刺", frames: powerups.boost, max: 300, Icon: Zap, chip: "bg-orange-500/20 border-orange-500/60", text: "text-orange-200", bar: "bg-orange-400" },
+                  { key: "doubleScore", label: "雙倍分數", frames: powerups.doubleScore, max: 600, Icon: Star, chip: "bg-yellow-500/20 border-yellow-500/60", text: "text-yellow-200", bar: "bg-yellow-400" },
+                  { key: "weapon", label: "武器", frames: powerups.weapon, max: 480, Icon: Crosshair, chip: "bg-green-500/20 border-green-500/60", text: "text-green-200", bar: "bg-green-400" },
+                  { key: "star", label: "無敵星", frames: powerups.star, max: 600, Icon: Sparkles, chip: "bg-amber-300/20 border-amber-300/60", text: "text-amber-100", bar: "bg-amber-300" },
+                  { key: "slow", label: "減速", frames: powerups.slow, max: 300, Icon: Clock, chip: "bg-purple-500/20 border-purple-500/60", text: "text-purple-200", bar: "bg-purple-400" },
+                ]
+                  .filter((e) => e.frames > 0)
+                  .map((e) => (
+                    <div
+                      key={e.key}
+                      className={`px-2.5 py-1.5 rounded-lg border backdrop-blur flex flex-col gap-1 ${e.chip} ${e.frames <= 120 ? "animate-pulse" : ""}`}
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <e.Icon className={`w-4 h-4 ${e.text}`} />
+                        <span className={`text-xs font-bold ${e.text}`}>{e.label}</span>
+                        <span className={`font-mono text-xs font-bold ${e.text}`}>
+                          {Math.ceil(e.frames / 60)}s
+                        </span>
+                      </div>
+                      <div className="w-full h-1 bg-slate-900/60 rounded overflow-hidden">
+                        <div
+                          className={`h-full ${e.bar}`}
+                          style={{ width: `${Math.min(100, (e.frames / e.max) * 100)}%` }}
+                        />
+                      </div>
+                    </div>
+                  ))}
               </div>
             </div>
           </div>
@@ -3071,9 +3079,7 @@ export default function Game() {
       {gameState === "start" && (
         <div className="absolute inset-0 bg-slate-900/80 backdrop-blur-sm overflow-y-auto">
          <div
-            className={`relative min-h-full flex flex-col items-center justify-center px-4 py-4 ${
-              dailyChallenge && dailyChallenge.rows.length > 0 ? "pr-52" : ""
-            }`}
+            className="relative min-h-full flex flex-col items-center justify-center px-4 py-4"
           >
           <h1 className="text-5xl sm:text-6xl font-black text-transparent bg-clip-text bg-gradient-to-br from-emerald-400 to-cyan-500 mb-3 tracking-tight">
             SKY DASH
@@ -3089,7 +3095,7 @@ export default function Game() {
           )}
 
           {gameConfig?.announcement && (
-            <div className="mb-2 px-4 py-1.5 rounded-full bg-amber-500/15 border border-amber-400/50 text-amber-200 text-sm font-bold pointer-events-none">
+            <div className="mb-2 px-4 py-1.5 rounded-full bg-amber-500/15 border border-amber-400/50 text-amber-200 text-xs font-bold pointer-events-none">
               📢 {gameConfig.announcement}
             </div>
           )}
@@ -3101,13 +3107,13 @@ export default function Game() {
             </div>
           )}
 
-          <div className="flex flex-wrap justify-center gap-2 mb-3 pointer-events-auto">
+          <div className="flex flex-nowrap justify-center gap-1.5 mb-3 pointer-events-auto max-w-full">
             <button
               onClick={(e) => {
                 e.stopPropagation();
                 setGameState("multiplayer_lobby");
               }}
-              className="bg-indigo-600 hover:bg-indigo-500 text-white px-4 py-2 rounded-lg border border-indigo-400 flex items-center gap-2 transition-colors cursor-pointer"
+              className="bg-indigo-600 hover:bg-indigo-500 text-white px-3 py-2 rounded-lg border border-indigo-400 flex items-center gap-1.5 whitespace-nowrap text-sm transition-colors cursor-pointer"
             >
               <Users className="w-5 h-5" />
               <span className="font-bold">Multiplayer</span>
@@ -3117,7 +3123,7 @@ export default function Game() {
                 e.stopPropagation();
                 setGameState("ship_select");
               }}
-              className="bg-slate-800 hover:bg-slate-700 text-white px-4 py-2 rounded-lg border border-slate-600 flex items-center gap-2 transition-colors cursor-pointer"
+              className="bg-slate-800 hover:bg-slate-700 text-white px-3 py-2 rounded-lg border border-slate-600 flex items-center gap-1.5 whitespace-nowrap text-sm transition-colors cursor-pointer"
             >
               <Plane className="w-5 h-5" />
               <span className="font-bold">Hangar</span>
@@ -3127,7 +3133,7 @@ export default function Game() {
                 e.stopPropagation();
                 setGameState("history");
               }}
-              className="bg-slate-800 hover:bg-slate-700 text-white px-4 py-2 rounded-lg border border-slate-600 flex items-center gap-2 transition-colors cursor-pointer"
+              className="bg-slate-800 hover:bg-slate-700 text-white px-3 py-2 rounded-lg border border-slate-600 flex items-center gap-1.5 whitespace-nowrap text-sm transition-colors cursor-pointer"
             >
               <History className="w-5 h-5" />
               <span className="font-bold">History</span>
@@ -3137,7 +3143,7 @@ export default function Game() {
                 e.stopPropagation();
                 setGameState("leaderboard");
               }}
-              className="bg-yellow-600 hover:bg-yellow-500 text-white px-4 py-2 rounded-lg border border-yellow-400 flex items-center gap-2 transition-colors cursor-pointer"
+              className="bg-yellow-600 hover:bg-yellow-500 text-white px-3 py-2 rounded-lg border border-yellow-400 flex items-center gap-1.5 whitespace-nowrap text-sm transition-colors cursor-pointer"
             >
               <Trophy className="w-5 h-5" />
               <span className="font-bold">Leaderboard</span>
@@ -3147,13 +3153,66 @@ export default function Game() {
                 e.stopPropagation();
                 setShowInstructions(true);
               }}
-              className="bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2 rounded-lg border border-emerald-400 flex items-center gap-2 transition-colors cursor-pointer"
+              className="bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-2 rounded-lg border border-emerald-400 flex items-center gap-1.5 whitespace-nowrap text-sm transition-colors cursor-pointer"
             >
               <HelpCircle className="w-5 h-5" />
               <span className="font-bold">遊戲說明</span>
             </button>
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowItems(true);
+              }}
+              className="bg-cyan-600 hover:bg-cyan-500 text-white px-3 py-2 rounded-lg border border-cyan-400 flex items-center gap-1.5 whitespace-nowrap text-sm transition-colors cursor-pointer"
+            >
+              <Sparkles className="w-5 h-5" />
+              <span className="font-bold">道具列表</span>
+            </button>
           </div>
 
+
+          {showItems && (
+            <div className="absolute inset-0 bg-slate-900/95 z-50 flex flex-col items-center justify-center p-6">
+              <div className="w-full max-w-2xl bg-slate-800 border border-slate-700 rounded-3xl p-6 overflow-y-auto max-h-[85%]">
+                <div className="flex justify-between items-center mb-4">
+                  <h2 className="text-2xl font-black text-white">道具列表</h2>
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setShowItems(false);
+                    }}
+                    className="p-2 bg-slate-700 hover:bg-slate-600 rounded-full transition-colors cursor-pointer"
+                  >
+                    <X className="w-6 h-6 text-slate-300" />
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-slate-300 pointer-events-auto">
+                  {[
+                    { Icon: Coins, name: "金幣 Coin", desc: "每顆 100 分，連續吃累積連擊倍率，最高 3 倍。", color: "text-yellow-300 border-yellow-400 bg-yellow-400/20" },
+                    { Icon: Trophy, name: "獎盃 Trophy", desc: "直接加 1000 分（雙倍分數期間 2000 分）。", color: "text-amber-400 border-amber-400 bg-amber-400/20" },
+                    { Icon: Shield, name: "護盾 Shield", desc: "無敵 10 秒，可抵擋一次撞擊。", color: "text-blue-400 border-blue-500 bg-blue-500/20" },
+                    { Icon: Zap, name: "衝刺 Boost", desc: "極速衝刺 5 秒，期間無敵並摧毀障礙物。", color: "text-orange-400 border-orange-500 bg-orange-500/20" },
+                    { Icon: Star, name: "雙倍分數 Double Score", desc: "10 秒內分數變兩倍。", color: "text-yellow-400 border-yellow-500 bg-yellow-500/20" },
+                    { Icon: Crosshair, name: "武器 Weapon", desc: "自動發射子彈 8 秒，可擊碎障礙物或攻擊 Boss。", color: "text-green-400 border-green-500 bg-green-500/20" },
+                    { Icon: Sparkles, name: "無敵星 Star", desc: "完全無敵 10 秒，摧毀碰到的障礙物。", color: "text-amber-300 border-amber-300 bg-amber-300/20" },
+                    { Icon: Clock, name: "減速 Slow", desc: "5 秒內遊戲速度減緩，更容易閃避。", color: "text-purple-400 border-purple-500 bg-purple-500/20" },
+                    { Icon: Rocket, name: "飛彈 Missile", desc: "立即發射導彈，摧毀前方障礙物（+200 分）。", color: "text-red-400 border-red-500 bg-red-500/20" },
+                    { Icon: Orbit, name: "傳送門 Portal", desc: "隨機傳送到另一個安全位置，躲避危機。", color: "text-fuchsia-400 border-fuchsia-500 bg-fuchsia-500/20" },
+                  ].map((item) => (
+                    <div key={item.name} className="flex items-center gap-3 bg-slate-900/50 rounded-xl p-3">
+                      <div className={`w-10 h-10 rounded-full border-2 flex items-center justify-center shrink-0 ${item.color}`}>
+                        <item.Icon className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <div className="text-white font-bold text-sm">{item.name}</div>
+                        <div className="text-slate-400 text-xs">{item.desc}</div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
           {showInstructions && (
             <div className="absolute inset-0 bg-slate-900/95 z-50 flex flex-col items-center justify-center p-8">
               <div className="w-full max-w-2xl bg-slate-800 border border-slate-700 rounded-3xl p-8 overflow-y-auto max-h-[80vh]">
@@ -3475,14 +3534,16 @@ export default function Game() {
             <span>START GAME</span>
           </button>
             {dailyChallenge && dailyChallenge.rows.length > 0 && (
-              <div className="absolute right-3 top-1/2 -translate-y-1/2 w-44 bg-slate-800/80 border border-slate-700 rounded-xl px-4 py-3 text-sm pointer-events-none">
-                <div className="text-amber-300 font-bold mb-1">今日挑戰前 10 名</div>
+              <div className="mt-3 w-full max-w-2xl bg-slate-800/80 border border-slate-700 rounded-xl px-5 py-3 text-sm pointer-events-none">
+                <div className="text-amber-300 font-bold mb-1 text-center">今日挑戰前 10 名</div>
+                <div className="grid grid-cols-2 gap-x-10">
                 {dailyChallenge.rows.map((r, i) => (
                   <div key={i} className="flex justify-between gap-2 text-slate-300">
                     <span>{i + 1}. {r.playerName}</span>
                     <span className="font-mono font-bold text-white">{r.score.toLocaleString()}</span>
                   </div>
                 ))}
+                </div>
               </div>
             )}
          </div>

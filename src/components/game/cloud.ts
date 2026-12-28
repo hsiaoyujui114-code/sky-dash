@@ -33,6 +33,13 @@ export const fetchDailyChallenge = async (): Promise<DailyChallenge | null> => {
     if (!res.ok) return null;
     const json = await res.json();
     if (!json.date || typeof json.seed !== "number") return null;
+    // One row per player: keep only their highest score today
+    const best = new Map<string, { playerName: string; score: number; ship: string }>();
+    for (const r of json.rows ?? []) {
+      const prev = best.get(r.playerName);
+      if (!prev || r.score > prev.score) best.set(r.playerName, r);
+    }
+    json.rows = [...best.values()].sort((a, b) => b.score - a.score).slice(0, 10);
     return json as DailyChallenge;
   } catch {
     return null;
