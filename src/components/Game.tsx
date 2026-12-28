@@ -3077,11 +3077,11 @@ export default function Game() {
 
       {/* Start Screen */}
       {gameState === "start" && (
-        <div className="absolute inset-0 bg-slate-900/80 backdrop-blur-sm overflow-y-auto">
+        <div className="start-menu absolute inset-0 bg-slate-900/80 backdrop-blur-sm overflow-y-auto overflow-x-hidden touch-pan-y" onPointerDown={(e)=>e.stopPropagation()}>
          <div
-            className="relative min-h-full flex flex-col items-center justify-center px-4 py-4"
+            className="relative min-h-full w-full flex flex-col items-center px-3 py-3"
           >
-          <h1 className="text-5xl sm:text-6xl font-black text-transparent bg-clip-text bg-gradient-to-br from-emerald-400 to-cyan-500 mb-3 tracking-tight">
+          <h1 className="mt-auto text-4xl sm:text-6xl font-black text-transparent bg-clip-text bg-gradient-to-br from-emerald-400 to-cyan-500 mb-3 tracking-tight">
             SKY DASH
           </h1>
           {totalPlayers > 0 && (
@@ -3107,7 +3107,7 @@ export default function Game() {
             </div>
           )}
 
-          <div className="flex flex-nowrap justify-center gap-1.5 mb-3 pointer-events-auto max-w-full">
+          <div className="flex flex-wrap justify-center gap-1.5 mb-3 pointer-events-auto max-w-full">
             <button
               onClick={(e) => {
                 e.stopPropagation();
@@ -3528,13 +3528,13 @@ export default function Game() {
               e.stopPropagation();
               setGameState("level_select");
             }}
-            className="flex items-center gap-2 bg-emerald-500 hover:bg-emerald-400 text-slate-900 px-7 py-3 rounded-full font-bold text-lg transition-all hover:scale-105 cursor-pointer"
+            className="mb-auto flex items-center gap-2 bg-emerald-500 hover:bg-emerald-400 text-slate-900 px-7 py-3 rounded-full font-bold text-lg transition-all hover:scale-105 cursor-pointer"
           >
             <Play className="w-6 h-6 fill-current" />
             <span>START GAME</span>
           </button>
             {dailyChallenge && dailyChallenge.rows.length > 0 && (
-              <div className="mt-3 w-full max-w-2xl bg-slate-800/80 border border-slate-700 rounded-xl px-5 py-3 text-sm pointer-events-none">
+              <div className="mt-3 mb-auto w-full max-w-2xl bg-slate-800/80 border border-slate-700 rounded-xl px-5 py-3 text-sm pointer-events-none">
                 <div className="text-amber-300 font-bold mb-1 text-center">今日挑戰前 10 名</div>
                 <div className="grid grid-cols-2 gap-x-10">
                 {dailyChallenge.rows.map((r, i) => (
