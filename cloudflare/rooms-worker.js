@@ -119,6 +119,7 @@ export class Room {
       p.progress = Number(data.progress) || 0;
       p.y = Number(data.y) || 300;
       p.trophies = Number(data.trophies) || 0;
+      p.respawn = !!data.respawn;
 
       if (p.progress >= this.room.goal && !p.isFinished) {
         p.isFinished = true;

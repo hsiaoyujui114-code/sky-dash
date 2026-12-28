@@ -243,19 +243,16 @@ export default {
 
     if (path === "/api/daily" && request.method === "GET") {
       const date = taipeiDate();
+      // One row per player: their highest score today
       const { results } = await env.DB.prepare(
-        "SELECT player_name, score, ship FROM daily_scores WHERE date = ? ORDER BY score DESC LIMIT 50",
+        "SELECT player_name, score, ship FROM daily_scores WHERE date = ? AND score = (SELECT MAX(score) FROM daily_scores d2 WHERE d2.date = daily_scores.date AND d2.player_name = daily_scores.player_name) GROUP BY player_name ORDER BY score DESC LIMIT 10",
       )
         .bind(date)
         .all();
-      const seen = new Map();
-      for (const r of results) {
-        if (!seen.has(r.player_name)) seen.set(r.player_name, r);
-      }
       return json({
         date,
         seed: dailySeed(date),
-        rows: [...seen.values()].slice(0, 10).map((r) => ({
+        rows: results.map((r) => ({
           playerName: r.player_name,
           score: r.score,
           ship: r.ship,
