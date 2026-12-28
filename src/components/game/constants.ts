@@ -2,9 +2,9 @@ import { Difficulty, ShipType, LevelConfig, ShipConfig } from './types';
 
 export const CANVAS_WIDTH = 800;
 export const CANVAS_HEIGHT = 600;
-export const GRAVITY = 0.5;
+export const GRAVITY = 0.36;
 export const THRUST = -1.2;
-export const MAX_FALL_SPEED = 10;
+export const MAX_FALL_SPEED = 7.5;
 export const MAX_RISE_SPEED = -8;
 
 export const LEVELS: Record<Difficulty, LevelConfig> = {

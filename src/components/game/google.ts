@@ -73,9 +73,15 @@ export const fetchLeaderboard = async (
   try {
     const json = await fetchFromLeaderboard(mode);
     const rows: any[] = json.rows ?? json;
-    const uniquePlayers = Array.from(
-      new Map(rows.map((entry: any) => [entry.playerName, entry])).values(),
-    ).slice(0, 10);
+    // One row per player: their highest score only
+    const bestByPlayer = new Map<string, any>();
+    for (const entry of rows) {
+      const prev = bestByPlayer.get(entry.playerName);
+      if (!prev || entry.score > prev.score) bestByPlayer.set(entry.playerName, entry);
+    }
+    const uniquePlayers = Array.from(bestByPlayer.values())
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 10);
     return uniquePlayers as ScoreRecord[];
   } catch (error) {
     console.error("Failed to fetch leaderboard:", error);

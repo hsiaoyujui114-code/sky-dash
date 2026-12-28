@@ -68,8 +68,6 @@ import {
   fetchProfile,
   updateProfile,
   fetchGameConfig,
-  uploadReplay,
-  fetchReplay,
   ACHIEVEMENT_DEFS,
   type Profile,
   type GameConfig,
@@ -132,7 +130,7 @@ export default function Game() {
   >("daily");
   const [totalPlayers, setTotalPlayers] = useState<number>(0);
 
-  // Cloudflare extras: daily challenge, profile, config, replay
+  // Cloudflare extras: daily challenge, profile, config
   const [dailyChallenge, setDailyChallenge] = useState<DailyChallenge | null>(null);
   const dailyModeRef = useRef(false);
   const [profile, setProfile] = useState<Profile | null>(null);
@@ -141,10 +139,6 @@ export default function Game() {
   const coinsThisRunRef = useRef(0);
   const bossKilledRef = useRef(false);
   const maxComboRef = useRef(0);
-  const replayInputsRef = useRef<[number, number][]>([]);
-  const replayModeRef = useRef(false);
-  const replayQueueRef = useRef<[number, number][]>([]);
-  const [replayLink, setReplayLink] = useState<string>("");
 
   // Powerup timers (in frames, 60fps)
   const [powerups, setPowerups] = useState({
@@ -243,18 +237,6 @@ export default function Game() {
       setGameConfig(cfg);
       gameConfigRef.current = cfg;
     });
-    // Replay link (?replay=<id>): load and play it back
-    const replayId = new URLSearchParams(window.location.search).get("replay");
-    if (replayId) {
-      fetchReplay(replayId).then((replay) => {
-        if (!replay) return;
-        replayModeRef.current = true;
-        replayQueueRef.current = [...replay.inputs];
-        currentSeedRef.current = replay.seed;
-        setCurrentShip(replay.ship as ShipType);
-        startGameRef.current?.(replay.level as Difficulty, true, false);
-      });
-    }
   }, []);
 
   useEffect(() => {
@@ -599,8 +581,6 @@ export default function Game() {
     coinsThisRunRef.current = 0;
     bossKilledRef.current = false;
     maxComboRef.current = 0;
-    replayInputsRef.current = [];
-    setReplayLink("");
     // Every game gets a random background theme (an active event can
     // force a scene; daily challenge seed also fixes the scene)
     const forcedScene = gameConfigRef.current?.event.forceScene;
@@ -766,25 +746,6 @@ export default function Game() {
     const config = LEVELS[currentLevel];
 
     frameCountRef.current++;
-
-    // Replay: play back recorded thrust, or record this run's thrust
-    // (run-length encoded [frames, pressed] pairs)
-    if (replayModeRef.current) {
-      const head = replayQueueRef.current[0];
-      if (head) {
-        isThrusting.current = head[1] === 1;
-        head[0] -= 1;
-        if (head[0] <= 0) replayQueueRef.current.shift();
-      } else {
-        isThrusting.current = false;
-      }
-    } else if (!isMultiplayerRef.current) {
-      const pressed = isThrusting.current ? 1 : 0;
-      const inputs = replayInputsRef.current;
-      const last = inputs[inputs.length - 1];
-      if (last && last[1] === pressed) last[0] += 1;
-      else inputs.push([1, pressed]);
-    }
 
     if (bossBannerTimerRef.current > 0) {
       bossBannerTimerRef.current--;
@@ -1008,17 +969,17 @@ export default function Game() {
         height,
         type: "floating",
       };
-      if (typeRand < 0.24) {
+      if (typeRand < 0.28) {
         newObs.type = "top";
         newObs.y = 0;
-      } else if (typeRand < 0.48) {
+      } else if (typeRand < 0.56) {
         newObs.type = "bottom";
         newObs.y = CANVAS_HEIGHT - height;
-      } else if (typeRand < 0.68) {
+      } else if (typeRand < 0.80) {
         newObs.type = "floating";
         newObs.height = 40 + rngRef.current.next() * 60;
         newObs.y = rngRef.current.next() * (CANVAS_HEIGHT - newObs.height);
-      } else if (typeRand < 0.84) {
+      } else {
         // Vertically moving pillar: only from 1500 points
         // 1500 分之前先用一般浮動障礙代替，不會一開場就出現
         // 簡單版：移得慢一半、個子小一點、上下活動範圍也縮小，比較好閃
@@ -1039,17 +1000,6 @@ export default function Game() {
           newObs.height = 40 + rngRef.current.next() * 60;
           newObs.y = rngRef.current.next() * (CANVAS_HEIGHT - newObs.height);
         }
-      } else {
-        // Homing warning missile from right edge
-        newObs.type = "homing_missile";
-        newObs.x = CANVAS_WIDTH - 42;
-        newObs.width = 44;
-        newObs.height = 18;
-        newObs.y = Math.max(
-          30,
-          Math.min(CANVAS_HEIGHT - 48, player.y + player.height / 2 - 9),
-        );
-        newObs.warningTimer = 75;
       }
       obstaclesRef.current.push(newObs);
     }
@@ -1310,27 +1260,6 @@ export default function Game() {
         const period = obs.laserPeriod || 120;
         obs.laserTimer = obs.laserTimer % period;
         obs.laserActive = (obs.laserTimer || 0) >= 85;
-      } else if (obs.type === "homing_missile") {
-        if ((obs.warningTimer || 0) > 0) {
-          obs.warningTimer = (obs.warningTimer || 0) - 1;
-          obs.y +=
-            (player.y + player.height / 2 - (obs.y + obs.height / 2)) * 0.08;
-          obs.y = Math.max(20, Math.min(CANVAS_HEIGHT - 38, obs.y));
-          if (obs.warningTimer === 0) {
-            spawnParticles(obs.x, obs.y, "#f43f5e", 15);
-            playSound("explosion");
-          }
-        } else {
-          obs.x -= Math.max(11, currentSpeed * 1.9);
-          const dx = player.x + player.width / 2 - (obs.x + obs.width / 2);
-          const dy = player.y + player.height / 2 - (obs.y + obs.height / 2);
-          const dist = Math.hypot(dx, dy);
-          if (dist > 0) {
-            const lerp = Math.min(1, (Math.max(11, currentSpeed * 1.9) / dist) * 0.22);
-            obs.y += dy * lerp;
-          }
-          spawnParticles(obs.x + obs.width, obs.y + obs.height / 2, "#f97316", 2);
-        }
       }
 
       const inLaserPod =
@@ -1570,10 +1499,6 @@ export default function Game() {
   };
 
   const finishRunCloud = () => {
-    if (replayModeRef.current) {
-      replayModeRef.current = false;
-      return;
-    }
     if (dailyModeRef.current) {
       sendDailyScore(playerNameRef.current, scoreRef.current, currentShipRef.current);
       dailyModeRef.current = false;
@@ -1730,47 +1655,6 @@ export default function Game() {
       nebula(wrapX(150 + (seed % 300)), 110 + (seed % 90), 190, currentLevel === "dungeon" ? "rgba(147,51,234,0.16)" : theme.nebulaA);
       nebula(wrapX(620 - (seed % 200)), 470 - (seed % 80), 210, currentLevel === "dungeon" ? "rgba(99,102,241,0.14)" : theme.nebulaB);
       nebula(wrapX(420 + (seed % 160)), 300, 150, currentLevel === "dungeon" ? "rgba(76,29,149,0.14)" : theme.nebulaA);
-
-      // Distant planet, slowly drifting across the sky
-      const planetX = wrapX(660 - (seed % 240));
-      const planetY = 105 + (seed % 70);
-      const planetR = 34 + (seed % 18);
-      const planetGrad = ctx.createRadialGradient(
-        planetX - planetR * 0.4, planetY - planetR * 0.4, planetR * 0.15,
-        planetX, planetY, planetR,
-      );
-      planetGrad.addColorStop(0, currentLevel === "dungeon" ? "#c4b5fd" : theme.planetLight);
-      planetGrad.addColorStop(1, currentLevel === "dungeon" ? "#4c1d95" : theme.planetDark);
-      ctx.globalAlpha = 0.85;
-      // Atmosphere glow around the planet
-      const atmo = ctx.createRadialGradient(planetX, planetY, planetR * 0.9, planetX, planetY, planetR * 1.45);
-      atmo.addColorStop(0, theme.nebulaA.replace(/[\d.]+\)$/, "0.35)"));
-      atmo.addColorStop(1, "rgba(0,0,0,0)");
-      ctx.fillStyle = atmo;
-      ctx.beginPath();
-      ctx.arc(planetX, planetY, planetR * 1.45, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = planetGrad;
-      ctx.beginPath();
-      ctx.arc(planetX, planetY, planetR, 0, Math.PI * 2);
-      ctx.fill();
-      // Surface bands
-      ctx.save();
-      ctx.beginPath();
-      ctx.arc(planetX, planetY, planetR, 0, Math.PI * 2);
-      ctx.clip();
-      ctx.fillStyle = "rgba(255,255,255,0.13)";
-      ctx.fillRect(planetX - planetR, planetY - planetR * 0.45, planetR * 2, planetR * 0.22);
-      ctx.fillRect(planetX - planetR, planetY + planetR * 0.12, planetR * 2, planetR * 0.3);
-      ctx.restore();
-      if (theme.ring) {
-        ctx.strokeStyle = "rgba(255,255,255,0.4)";
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.ellipse(planetX, planetY + planetR * 0.12, planetR * 1.55, planetR * 0.36, -0.18, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-      ctx.globalAlpha = 1;
 
       // Stars sit behind the scenery
       drawStars(70, 1.2, 0.15, 0.45);
@@ -2238,31 +2122,6 @@ export default function Game() {
           ctx.strokeRect(obs.x + 2, 20, obs.width - 8, CANVAS_HEIGHT - 40);
           ctx.restore();
         }
-      } else if (obs.type === "homing_missile") {
-        // Rocket shape (also shown while it waits at the right edge
-        // before launching, so the player can see it coming)
-        const missileGrad = ctx.createLinearGradient(obs.x, obs.y, obs.x, obs.y + obs.height);
-        missileGrad.addColorStop(0, obsTheme.pillarLight);
-        missileGrad.addColorStop(1, obsTheme.pillarDark);
-        ctx.fillStyle = missileGrad;
-        ctx.shadowColor = obsTheme.pillarMid;
-        ctx.shadowBlur = 12 * sb;
-        ctx.beginPath();
-        ctx.moveTo(obs.x + obs.width, obs.y + obs.height / 2);
-        ctx.lineTo(obs.x + obs.width * 0.35, obs.y);
-        ctx.lineTo(obs.x, obs.y + obs.height / 2);
-        ctx.lineTo(obs.x + obs.width * 0.35, obs.y + obs.height);
-        ctx.closePath();
-        ctx.fill();
-        ctx.shadowBlur = 0;
-        ctx.fillStyle = obsTheme.accent;
-        ctx.beginPath();
-        ctx.arc(obs.x + obs.width * 0.6, obs.y + obs.height / 2, 4, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = "#ffffff";
-        ctx.beginPath();
-        ctx.arc(obs.x + obs.width * 0.6 - 1.2, obs.y + obs.height / 2 - 1.2, 1.4, 0, Math.PI * 2);
-        ctx.fill();
       } else if (currentLevel === "dungeon") {
         // Dungeon obstacles (e.g., stone pillars or magical barriers)
         const dg = ctx.createLinearGradient(obs.x, obs.y, obs.x, obs.y + obs.height);
@@ -3210,12 +3069,17 @@ export default function Game() {
 
       {/* Start Screen */}
       {gameState === "start" && (
-        <div className="absolute inset-0 bg-slate-900/80 backdrop-blur-sm flex flex-col items-center justify-center">
-          <h1 className="mt-[64px] text-6xl font-black text-transparent bg-clip-text bg-gradient-to-br from-emerald-400 to-cyan-500 mb-3 tracking-tight">
+        <div className="absolute inset-0 bg-slate-900/80 backdrop-blur-sm overflow-y-auto">
+         <div
+            className={`relative min-h-full flex flex-col items-center justify-center px-4 py-4 ${
+              dailyChallenge && dailyChallenge.rows.length > 0 ? "pr-52" : ""
+            }`}
+          >
+          <h1 className="text-5xl sm:text-6xl font-black text-transparent bg-clip-text bg-gradient-to-br from-emerald-400 to-cyan-500 mb-3 tracking-tight">
             SKY DASH
           </h1>
           {totalPlayers > 0 && (
-            <p className="text-slate-400 text-sm mb-8">
+            <p className="text-slate-400 text-sm mb-3">
               已有{" "}
               <span className="text-emerald-400 font-bold">
                 {totalPlayers.toLocaleString()}
@@ -3225,69 +3089,19 @@ export default function Game() {
           )}
 
           {gameConfig?.announcement && (
-            <div className="mb-4 px-5 py-2 rounded-full bg-amber-500/15 border border-amber-400/50 text-amber-200 text-sm font-bold pointer-events-none">
+            <div className="mb-2 px-4 py-1.5 rounded-full bg-amber-500/15 border border-amber-400/50 text-amber-200 text-sm font-bold pointer-events-none">
               📢 {gameConfig.announcement}
             </div>
           )}
           {gameConfig?.event.eventName && (
-            <div className="mb-4 px-5 py-2 rounded-full bg-fuchsia-500/15 border border-fuchsia-400/50 text-fuchsia-200 text-sm font-bold pointer-events-none">
+            <div className="mb-2 px-4 py-1.5 rounded-full bg-fuchsia-500/15 border border-fuchsia-400/50 text-fuchsia-200 text-sm font-bold pointer-events-none">
               🎉 活動：{gameConfig.event.eventName}
               {gameConfig.event.coinMultiplier > 1 &&
                 `（金幣 ${gameConfig.event.coinMultiplier} 倍）`}
             </div>
           )}
 
-          <div className="flex flex-col items-center gap-3 mb-6 pointer-events-auto">
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                startDailyChallenge();
-              }}
-              className="bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-900 px-8 py-3 rounded-full font-black text-lg transition-all hover:scale-105 cursor-pointer"
-            >
-              📅 每日挑戰
-              {dailyChallenge ? `（${dailyChallenge.date}）` : ""}
-            </button>
-            {dailyChallenge && dailyChallenge.rows.length > 0 && (
-              <div className="bg-slate-800/70 border border-slate-700 rounded-xl px-5 py-3 text-sm">
-                <div className="text-amber-300 font-bold mb-1">今日挑戰前 10 名</div>
-                {dailyChallenge.rows.map((r, i) => (
-                  <div key={i} className="flex justify-between gap-8 text-slate-300">
-                    <span>{i + 1}. {r.playerName}</span>
-                    <span className="font-mono font-bold text-white">{r.score.toLocaleString()}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-            {profile && (
-              <div className="bg-slate-800/70 border border-slate-700 rounded-xl px-5 py-3 text-sm text-slate-300">
-                <div className="text-cyan-300 font-bold">
-                  {profile.name}｜最佳 {profile.best_score.toLocaleString()} 分｜
-                  {profile.games} 局｜金幣 {profile.coins_total}
-                </div>
-                <div className="mt-1 flex flex-wrap gap-1 justify-center">
-                  {ACHIEVEMENT_DEFS.map((a) => {
-                    const unlocked = profile.achievements.includes(a.id);
-                    return (
-                      <span
-                        key={a.id}
-                        title={a.desc}
-                        className={
-                          unlocked
-                            ? "px-2 py-0.5 rounded-full bg-yellow-500/20 border border-yellow-400/60 text-yellow-200 text-xs font-bold"
-                            : "px-2 py-0.5 rounded-full bg-slate-700/50 border border-slate-600 text-slate-500 text-xs"
-                        }
-                      >
-                        {unlocked ? "🏆" : "🔒"} {a.label}
-                      </span>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </div>
-
-          <div className="absolute top-6 right-6 flex gap-3">
+          <div className="flex flex-wrap justify-center gap-2 mb-3 pointer-events-auto">
             <button
               onClick={(e) => {
                 e.stopPropagation();
@@ -3400,7 +3214,6 @@ export default function Game() {
                       <li><strong>柱子：</strong>上下兩根柱子中間有缺口，從缺口穿過去。柱子的顏色和花紋會跟著背景場景改變。</li>
                       <li><strong>移動柱：</strong>1500 分之後出現，會上下移動，柱子上的箭頭會指出它移動的方向。</li>
                       <li><strong>雷射門：</strong>每 3000 分來一道。先出現虛線警告，接著雷射光束打開，上下兩端的發射器也不能碰，要抓時機通過。</li>
-                      <li><strong>追蹤飛彈：</strong>會停在畫面右邊等一下再發射，然後追著你的飛船飛，要上下閃開或用道具摧毀它。</li>
                       <li><strong>Boss：</strong>只有困難（Hard）以上的關卡才有，每 2000 分出現一隻，會發射子彈。用武器或飛彈攻擊它，血量越低顏色越紅，擊敗可獲得大量分數。</li>
                     </ul>
                   </section>
@@ -3559,7 +3372,7 @@ export default function Game() {
                     <ul className="list-disc pl-5 space-y-2">
                       <li><strong>全球排行榜：</strong>打完一局分數會自動送上排行榜，全世界玩家都看得到。</li>
                       <li><strong>Daily Top 10：</strong>今天的前 10 名，每天重新計算。</li>
-                      <li><strong>Historical Top 10：</strong>歷史最高分前 10 名。</li>
+                      <li><strong>Historical Top 10：</strong>每位玩家只顯示他的歷史最高分，前 10 名。</li>
                       <li><strong>個人紀錄（History）：</strong>你自己的每一局成績會存在這台裝置上。</li>
                       <li>主選單會顯示已經有多少位玩家挑戰過。</li>
                     </ul>
@@ -3569,83 +3382,83 @@ export default function Game() {
             </div>
           )}
 
-          <div className="grid grid-cols-2 gap-6 mb-12 pointer-events-none">
-            <div className="flex items-center gap-4 bg-slate-800/50 p-3 rounded-xl">
-              <div className="w-12 h-12 rounded-full bg-blue-500/20 border-2 border-blue-500 flex items-center justify-center">
+          <div className="grid grid-cols-4 gap-2 mb-3 pointer-events-none max-w-2xl w-full">
+            <div className="flex items-center gap-2 bg-slate-800/50 p-2 rounded-xl">
+              <div className="w-8 h-8 shrink-0 rounded-full bg-blue-500/20 border-2 border-blue-500 flex items-center justify-center">
                 <Shield className="w-6 h-6 text-blue-400" />
               </div>
               <div>
-                <div className="text-white font-bold">Shield (8%)</div>
-                <div className="text-slate-400 text-sm">Invincible for 10s</div>
+                <div className="text-white font-bold text-xs">Shield (8%)</div>
+                <div className="text-slate-400 text-[10px] leading-tight">Invincible for 10s</div>
               </div>
             </div>
-            <div className="flex items-center gap-4 bg-slate-800/50 p-3 rounded-xl">
-              <div className="w-12 h-12 rounded-full bg-orange-500/20 border-2 border-orange-500 flex items-center justify-center">
+            <div className="flex items-center gap-2 bg-slate-800/50 p-2 rounded-xl">
+              <div className="w-8 h-8 shrink-0 rounded-full bg-orange-500/20 border-2 border-orange-500 flex items-center justify-center">
                 <Zap className="w-6 h-6 text-orange-400" />
               </div>
               <div>
-                <div className="text-white font-bold">Boost (8%)</div>
-                <div className="text-slate-400 text-sm">
+                <div className="text-white font-bold text-xs">Boost (8%)</div>
+                <div className="text-slate-400 text-[10px] leading-tight">
                   Extreme speed for 5s
                 </div>
               </div>
             </div>
-            <div className="flex items-center gap-4 bg-slate-800/50 p-3 rounded-xl">
-              <div className="w-12 h-12 rounded-full bg-yellow-500/20 border-2 border-yellow-500 flex items-center justify-center">
+            <div className="flex items-center gap-2 bg-slate-800/50 p-2 rounded-xl">
+              <div className="w-8 h-8 shrink-0 rounded-full bg-yellow-500/20 border-2 border-yellow-500 flex items-center justify-center">
                 <Star className="w-6 h-6 text-yellow-400" />
               </div>
               <div>
-                <div className="text-white font-bold">Double Score (10%)</div>
-                <div className="text-slate-400 text-sm">2x Points for 10s</div>
+                <div className="text-white font-bold text-xs">Double Score (10%)</div>
+                <div className="text-slate-400 text-[10px] leading-tight">2x Points for 10s</div>
               </div>
             </div>
-            <div className="flex items-center gap-4 bg-slate-800/50 p-3 rounded-xl">
-              <div className="w-12 h-12 rounded-full bg-green-500/20 border-2 border-green-500 flex items-center justify-center">
+            <div className="flex items-center gap-2 bg-slate-800/50 p-2 rounded-xl">
+              <div className="w-8 h-8 shrink-0 rounded-full bg-green-500/20 border-2 border-green-500 flex items-center justify-center">
                 <Crosshair className="w-6 h-6 text-green-400" />
               </div>
               <div>
-                <div className="text-white font-bold">Weapon (8%)</div>
-                <div className="text-slate-400 text-sm">Auto-shoot for 8s</div>
+                <div className="text-white font-bold text-xs">Weapon (8%)</div>
+                <div className="text-slate-400 text-[10px] leading-tight">Auto-shoot for 8s</div>
               </div>
             </div>
-            <div className="flex items-center gap-4 bg-slate-800/50 p-3 rounded-xl">
-              <div className="w-12 h-12 rounded-full bg-purple-500/20 border-2 border-purple-500 flex items-center justify-center">
+            <div className="flex items-center gap-2 bg-slate-800/50 p-2 rounded-xl">
+              <div className="w-8 h-8 shrink-0 rounded-full bg-purple-500/20 border-2 border-purple-500 flex items-center justify-center">
                 <Star className="w-6 h-6 text-purple-400" />
               </div>
               <div>
-                <div className="text-white font-bold">Star (8%)</div>
-                <div className="text-slate-400 text-sm">
+                <div className="text-white font-bold text-xs">Star (8%)</div>
+                <div className="text-slate-400 text-[10px] leading-tight">
                   Invincible & destroys all for 10s
                 </div>
               </div>
             </div>
-            <div className="flex items-center gap-4 bg-slate-800/50 p-3 rounded-xl">
-              <div className="w-12 h-12 rounded-full bg-green-500/20 border-2 border-green-500 flex items-center justify-center">
+            <div className="flex items-center gap-2 bg-slate-800/50 p-2 rounded-xl">
+              <div className="w-8 h-8 shrink-0 rounded-full bg-green-500/20 border-2 border-green-500 flex items-center justify-center">
                 <History className="w-6 h-6 text-green-400" />
               </div>
               <div>
-                <div className="text-white font-bold">Slow (8%)</div>
-                <div className="text-slate-400 text-sm">Slows time for 5s</div>
+                <div className="text-white font-bold text-xs">Slow (8%)</div>
+                <div className="text-slate-400 text-[10px] leading-tight">Slows time for 5s</div>
               </div>
             </div>
-            <div className="flex items-center gap-4 bg-slate-800/50 p-3 rounded-xl">
-              <div className="w-12 h-12 rounded-full bg-red-500/20 border-2 border-red-500 flex items-center justify-center">
+            <div className="flex items-center gap-2 bg-slate-800/50 p-2 rounded-xl">
+              <div className="w-8 h-8 shrink-0 rounded-full bg-red-500/20 border-2 border-red-500 flex items-center justify-center">
                 <Rocket className="w-6 h-6 text-red-400" />
               </div>
               <div>
-                <div className="text-white font-bold">Missile (8%)</div>
-                <div className="text-slate-400 text-sm">
+                <div className="text-white font-bold text-xs">Missile (8%)</div>
+                <div className="text-slate-400 text-[10px] leading-tight">
                   Fires a missile, +200 pts on hit
                 </div>
               </div>
             </div>
-            <div className="flex items-center gap-4 bg-slate-800/50 p-3 rounded-xl">
-              <div className="w-12 h-12 rounded-full bg-purple-500/20 border-2 border-purple-500 flex items-center justify-center">
+            <div className="flex items-center gap-2 bg-slate-800/50 p-2 rounded-xl">
+              <div className="w-8 h-8 shrink-0 rounded-full bg-purple-500/20 border-2 border-purple-500 flex items-center justify-center">
                 <Orbit className="w-6 h-6 text-purple-400" />
               </div>
               <div>
-                <div className="text-white font-bold">Portal (8%)</div>
-                <div className="text-slate-400 text-sm">
+                <div className="text-white font-bold text-xs">Portal (8%)</div>
+                <div className="text-slate-400 text-[10px] leading-tight">
                   Teleports you anywhere
                 </div>
               </div>
@@ -3656,11 +3469,23 @@ export default function Game() {
               e.stopPropagation();
               setGameState("level_select");
             }}
-            className="flex items-center gap-3 bg-emerald-500 hover:bg-emerald-400 text-slate-900 px-8 py-4 rounded-full font-bold text-xl transition-all hover:scale-105 cursor-pointer"
+            className="flex items-center gap-2 bg-emerald-500 hover:bg-emerald-400 text-slate-900 px-7 py-3 rounded-full font-bold text-lg transition-all hover:scale-105 cursor-pointer"
           >
             <Play className="w-6 h-6 fill-current" />
             <span>START GAME</span>
           </button>
+            {dailyChallenge && dailyChallenge.rows.length > 0 && (
+              <div className="absolute right-3 top-1/2 -translate-y-1/2 w-44 bg-slate-800/80 border border-slate-700 rounded-xl px-4 py-3 text-sm pointer-events-none">
+                <div className="text-amber-300 font-bold mb-1">今日挑戰前 10 名</div>
+                {dailyChallenge.rows.map((r, i) => (
+                  <div key={i} className="flex justify-between gap-2 text-slate-300">
+                    <span>{i + 1}. {r.playerName}</span>
+                    <span className="font-mono font-bold text-white">{r.score.toLocaleString()}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+         </div>
         </div>
       )}
 
@@ -3693,7 +3518,7 @@ export default function Game() {
             <div className="p-6 bg-slate-900/50 border-t border-slate-700 flex justify-between items-center rounded-b-2xl">
               <div className="text-slate-400">
                 Selected:{" "}
-                <span className="text-white font-bold">
+                <span className="text-white font-bold text-xs">
                   {SHIPS[currentShip].name}
                 </span>
               </div>
@@ -3758,6 +3583,21 @@ export default function Game() {
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 w-full max-w-2xl">
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  startDailyChallenge();
+                }}
+                className="md:col-span-2 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 p-6 rounded-2xl border border-amber-300 flex flex-col items-start gap-2 transition-all hover:scale-105 cursor-pointer group text-left"
+              >
+                <div className="text-2xl font-black text-slate-900 flex items-center justify-between w-full">
+                  📅 每日挑戰{dailyChallenge ? `（${dailyChallenge.date}）` : ""}
+                  <ChevronRight className="w-6 h-6 opacity-0 group-hover:opacity-100 transition-opacity" />
+                </div>
+                <div className="text-slate-800 text-sm font-bold">
+                  今天所有人玩同一張圖，比誰分數高
+                </div>
+              </button>
               {(Object.keys(LEVELS) as Difficulty[]).map((levelKey) => {
                 const level = LEVELS[levelKey];
                 const hasBoss =
@@ -3981,36 +3821,6 @@ export default function Game() {
               {highScore}
             </span>
           </div>
-          <div className="flex gap-4 pointer-events-auto mb-4">
-            <button
-              onClick={async (e) => {
-                e.stopPropagation();
-                const id = await uploadReplay({
-                  seed: currentSeedRef.current,
-                  level: currentLevel,
-                  ship: currentShipRef.current,
-                  playerName: playerNameRef.current,
-                  score: scoreRef.current,
-                  inputs: replayInputsRef.current,
-                });
-                if (id) {
-                  const link = `${window.location.origin}${window.location.pathname}?replay=${id}`;
-                  setReplayLink(link);
-                  navigator.clipboard?.writeText(link).catch(() => {});
-                } else {
-                  alert("回放上傳失敗，請檢查網路後再試。");
-                }
-              }}
-              className="flex items-center gap-2 bg-fuchsia-600 hover:bg-fuchsia-500 text-white px-6 py-3 rounded-full font-bold transition-all hover:scale-105 cursor-pointer"
-            >
-              <span>🎬 分享回放</span>
-            </button>
-          </div>
-          {replayLink && (
-            <p className="text-fuchsia-200 text-xs mb-4 px-4 break-all pointer-events-auto select-all">
-              已複製回放連結：{replayLink}
-            </p>
-          )}
           <div className="flex gap-4 pointer-events-auto">
             <button
               onClick={(e) => {
@@ -4060,94 +3870,6 @@ export default function Game() {
               </span>
             </div>
           </div>
-          <div className="flex gap-4 pointer-events-auto mb-4">
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                const bestScore = Math.max(...history.filter(r => r.level === LEVELS[currentLevel].name).map(r => r.score), 0);
-                const canvas = document.createElement('canvas');
-                canvas.width = 600;
-                canvas.height = 500;
-                const ctx = canvas.getContext('2d')!;
-
-                // Background
-                ctx.fillStyle = '#0f172a';
-                ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-                // Title
-                ctx.fillStyle = '#ef4444';
-                ctx.font = 'bold 48px Arial';
-                ctx.textAlign = 'center';
-                ctx.fillText('CRASHED!', canvas.width / 2, 80);
-
-                // Trophy and Rank
-                ctx.fillStyle = currentRank.color === 'text-red-500' ? '#ef4444' :
-                                currentRank.color === 'text-orange-500' ? '#f97316' :
-                                currentRank.color === 'text-yellow-500' ? '#eab308' :
-                                currentRank.color === 'text-green-500' ? '#22c55e' :
-                                currentRank.color === 'text-blue-500' ? '#3b82f6' : '#a78bfa';
-                ctx.font = 'bold 32px Arial';
-                ctx.fillText(`★ ${currentRank.name} ★`, canvas.width / 2, 150);
-
-                // Score
-                ctx.fillStyle = '#94a3b8';
-                ctx.font = '14px monospace';
-                ctx.textAlign = 'center';
-                ctx.fillText('SCORE', canvas.width / 2, 230);
-
-                ctx.fillStyle = '#ffffff';
-                ctx.font = 'bold 48px Arial';
-                ctx.fillText(String(score), canvas.width / 2, 280);
-
-                ctx.fillStyle = '#64748b';
-                ctx.font = '12px monospace';
-                ctx.fillText(`BEST (${LEVELS[currentLevel].name})`, canvas.width / 2, 325);
-
-                ctx.fillStyle = '#eab308';
-                ctx.font = 'bold 28px Arial';
-                ctx.fillText(String(bestScore), canvas.width / 2, 360);
-
-                const link = document.createElement('a');
-                link.href = canvas.toDataURL('image/png');
-                link.download = `sky-dash-${currentLevel}-${score}.png`;
-                link.click();
-              }}
-              className="flex items-center gap-2 bg-blue-600 hover:bg-blue-500 text-white px-6 py-3 rounded-full font-bold transition-all hover:scale-105 cursor-pointer"
-            >
-              <Sparkles className="w-5 h-5" />
-              <span>SCREENSHOT</span>
-            </button>
-          </div>
-          <div className="flex gap-4 pointer-events-auto mb-4">
-            <button
-              onClick={async (e) => {
-                e.stopPropagation();
-                const id = await uploadReplay({
-                  seed: currentSeedRef.current,
-                  level: currentLevel,
-                  ship: currentShipRef.current,
-                  playerName: playerNameRef.current,
-                  score: scoreRef.current,
-                  inputs: replayInputsRef.current,
-                });
-                if (id) {
-                  const link = `${window.location.origin}${window.location.pathname}?replay=${id}`;
-                  setReplayLink(link);
-                  navigator.clipboard?.writeText(link).catch(() => {});
-                } else {
-                  alert("回放上傳失敗，請檢查網路後再試。");
-                }
-              }}
-              className="flex items-center gap-2 bg-fuchsia-600 hover:bg-fuchsia-500 text-white px-6 py-3 rounded-full font-bold transition-all hover:scale-105 cursor-pointer"
-            >
-              <span>🎬 分享回放</span>
-            </button>
-          </div>
-          {replayLink && (
-            <p className="text-fuchsia-200 text-xs mb-4 px-4 break-all pointer-events-auto select-all">
-              已複製回放連結：{replayLink}
-            </p>
-          )}
           <div className="flex gap-4 pointer-events-auto">
             <button
               onClick={(e) => {
@@ -4266,7 +3988,7 @@ export default function Game() {
                             className="w-4 h-4 rounded-full"
                             style={{ backgroundColor: p.color }}
                           ></div>
-                          <span className="text-white font-bold">
+                          <span className="text-white font-bold text-xs">
                             {p.name}{" "}
                             {p.id === myPlayerIdRef.current ? "(You)" : ""}
                           </span>
@@ -4450,7 +4172,7 @@ export default function Game() {
                     >
                       #{index + 1}
                     </span>
-                    <span className="text-white font-bold">{p.name}</span>
+                    <span className="text-white font-bold text-xs">{p.name}</span>
                   </div>
                   <div className="flex flex-col items-end">
                     <span className="text-emerald-400 font-mono font-bold">

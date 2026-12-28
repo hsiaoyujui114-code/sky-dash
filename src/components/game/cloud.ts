@@ -1,6 +1,6 @@
 // Cloudflare backend API (Worker "sky-dash-leaderboard"):
 // anti-cheat token, daily challenge, profiles/achievements,
-// announcement/event config (KV), replay share (R2/D1).
+// announcement/event config (KV).
 // Source: cloudflare/leaderboard-worker.js
 
 export const API_URL = "https://sky-dash-leaderboard.hsiaoyujui114.workers.dev";
@@ -125,36 +125,3 @@ export const fetchGameConfig = async (): Promise<GameConfig | null> => {
   }
 };
 
-export interface ReplayData {
-  seed: number;
-  level: string;
-  ship: string;
-  playerName: string;
-  score: number;
-  // Run-length encoded thrust input: [frames, pressed] pairs.
-  inputs: [number, number][];
-}
-
-export const uploadReplay = async (data: ReplayData): Promise<string | null> => {
-  try {
-    const res = await fetch(`${API_URL}/api/replay`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ data }),
-    });
-    if (!res.ok) return null;
-    return (await res.json()).id ?? null;
-  } catch {
-    return null;
-  }
-};
-
-export const fetchReplay = async (id: string): Promise<ReplayData | null> => {
-  try {
-    const res = await fetch(`${API_URL}/api/replay?id=${encodeURIComponent(id)}`);
-    if (!res.ok) return null;
-    return (await res.json()).data as ReplayData;
-  } catch {
-    return null;
-  }
-};

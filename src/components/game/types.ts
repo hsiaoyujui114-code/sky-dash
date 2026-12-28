@@ -28,7 +28,7 @@ export interface Player {
   vy: number;
 }
 
-export type ObstacleType = 'top' | 'bottom' | 'floating' | 'moving' | 'laser' | 'homing_missile';
+export type ObstacleType = 'top' | 'bottom' | 'floating' | 'moving' | 'laser';
 
 export interface Obstacle {
   id: number;
@@ -43,7 +43,6 @@ export interface Obstacle {
   laserPeriod?: number;
   laserTimer?: number;
   laserActive?: boolean;
-  warningTimer?: number;
 }
 
 export interface EnemyBullet {

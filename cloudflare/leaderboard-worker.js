@@ -190,6 +190,27 @@ const ACHIEVEMENTS = [
   // observe them) and merged in via the achievements list.
 ];
 
+// A player's best score is their historical highest in the scores
+// table (seeded leaderboard rows predate profiles), not just what
+// profile updates have seen since.
+async function historicalBest(env, name) {
+  const row = await env.DB.prepare(
+    "SELECT MAX(score) AS best FROM scores WHERE player_name = ?",
+  )
+    .bind(name)
+    .first();
+  return row?.best || 0;
+}
+
+function applyAchievements(profile, extra = []) {
+  const unlocked = new Set([...(profile.achievements || []), ...extra]);
+  for (const a of ACHIEVEMENTS) {
+    if (a.test(profile)) unlocked.add(a.id);
+  }
+  profile.achievements = [...unlocked];
+  return profile;
+}
+
 export default {
   async fetch(request, env) {
     if (request.method === "OPTIONS") {
@@ -274,11 +295,25 @@ export default {
       const row = await env.DB.prepare("SELECT * FROM profiles WHERE name = ?")
         .bind(name)
         .first();
-      return json({
-        profile: row
-          ? { ...row, achievements: JSON.parse(row.achievements || "[]") }
-          : { name, best_score: 0, games: 0, coins_total: 0, ship: "", achievements: [] },
-      });
+      const profile = row
+        ? { ...row, achievements: JSON.parse(row.achievements || "[]") }
+        : { name, best_score: 0, games: 0, coins_total: 0, ship: "", achievements: [] };
+      // Correct best_score against the historical scores table
+      const histBest = await historicalBest(env, name);
+      if (histBest > profile.best_score) {
+        profile.best_score = histBest;
+        applyAchievements(profile);
+        if (row) {
+          await env.DB.prepare(
+            "UPDATE profiles SET best_score = ?, achievements = ?, updated_at = ? WHERE name = ?",
+          )
+            .bind(profile.best_score, JSON.stringify(profile.achievements), new Date().toISOString(), name)
+            .run();
+        }
+      } else {
+        applyAchievements(profile);
+      }
+      return json({ profile });
     }
 
     if (path === "/api/profile" && request.method === "POST") {
@@ -296,21 +331,16 @@ export default {
       )
         .bind(name)
         .first();
+      const histBest = await historicalBest(env, name);
       const profile = {
         name,
-        best_score: Math.max(existing?.best_score || 0, score),
+        best_score: Math.max(existing?.best_score || 0, score, histBest),
         games: (existing?.games || 0) + 1,
         coins_total: (existing?.coins_total || 0) + coins,
         ship: ship || existing?.ship || "",
+        achievements: JSON.parse(existing?.achievements || "[]"),
       };
-      const unlocked = new Set([
-        ...JSON.parse(existing?.achievements || "[]"),
-        ...clientAch,
-      ]);
-      for (const a of ACHIEVEMENTS) {
-        if (a.test(profile)) unlocked.add(a.id);
-      }
-      profile.achievements = [...unlocked];
+      applyAchievements(profile, clientAch);
       await env.DB.prepare(
         `INSERT INTO profiles (name, best_score, games, coins_total, ship, achievements, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -375,13 +405,14 @@ export default {
     // ---- Original leaderboard API ----
     if (request.method === "GET") {
       const mode = url.searchParams.get("mode") || "historical";
+      // One row per player: their highest score (with that run's details)
       const stmt =
         mode === "daily"
           ? env.DB.prepare(
-              "SELECT player_name, score, level, ship, rank, date FROM scores WHERE date >= ? ORDER BY score DESC LIMIT 50",
-            ).bind(taipeiDayStartIso())
+              "SELECT player_name, score, level, ship, rank, date FROM scores WHERE date >= ? AND score = (SELECT MAX(score) FROM scores s2 WHERE s2.player_name = scores.player_name AND s2.date >= ?) GROUP BY player_name ORDER BY score DESC LIMIT 50",
+            ).bind(taipeiDayStartIso(), taipeiDayStartIso())
           : env.DB.prepare(
-              "SELECT player_name, score, level, ship, rank, date FROM scores ORDER BY score DESC LIMIT 50",
+              "SELECT player_name, score, level, ship, rank, date FROM scores WHERE score = (SELECT MAX(score) FROM scores s2 WHERE s2.player_name = scores.player_name) GROUP BY player_name ORDER BY score DESC LIMIT 50",
             );
       const { results } = await stmt.all();
       const meta = await env.DB.prepare(
