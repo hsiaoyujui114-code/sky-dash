@@ -39,18 +39,94 @@ body {
   animation: shield-pulse 1s ease-in-out infinite;
 }
 
-/* Compact start menu on short screens (phone landscape):
-   shrink everything so the whole menu fits one screen, no scrolling */
-@media (max-height: 560px) {
-  .start-menu { overflow: hidden; }
-  .start-menu > div { zoom: 0.60; padding-top: 0.35rem; padding-bottom: 0.35rem; }
-  .start-menu h1 { font-size: 2rem; line-height: 1.1; margin-bottom: 0.25rem; }
-  .start-menu p { margin-bottom: 0.25rem; font-size: 0.75rem; }
-  .start-menu button { padding: 0.35rem 0.6rem; font-size: 0.8rem; }
-  .start-menu button svg { width: 1rem; height: 1rem; }
-  .start-menu .grid { gap: 0.35rem; margin-bottom: 0.5rem; }
-  .start-menu .grid > div { padding: 0.35rem; border-radius: 0.6rem; }
-  .start-menu .grid svg { width: 1.1rem; height: 1.1rem; }
+/* Start menu on short landscape screens (phone): fill the whole
+   viewport (not just the 4:3 game box) and size everything in vh
+   so it stretches to fill one screen, no scrolling, no overflow */
+@media (max-height: 560px) and (orientation: landscape) {
+  .start-menu {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    overflow: hidden;
+  }
+  .start-menu > div {
+    height: 100dvh;
+    min-height: 0;
+    justify-content: space-evenly;
+    padding: 1vh 2vw;
+  }
+  .start-menu h1 {
+    font-size: 10vh;
+    line-height: 1.05;
+    margin: 0;
+  }
+  .start-menu p {
+    font-size: 3.6vh;
+    margin: 0;
+  }
+  .start-menu .menu-announce {
+    font-size: 3.2vh;
+    padding: 0.6vh 2.5vw;
+    margin: 0;
+  }
+  .start-menu > div > div.flex {
+    flex-wrap: nowrap;
+    gap: 1vw;
+    margin: 0;
+    width: 100%;
+    justify-content: center;
+  }
+  .start-menu button {
+    padding: 1.4vh 1.4vw;
+    font-size: 3.8vh;
+    border-radius: 1.6vh;
+  }
+  .start-menu button svg { width: 4.5vh; height: 4.5vh; }
+  .start-menu .menu-items {
+    max-width: none;
+    width: 100%;
+    gap: 1.2vh 1vw;
+    margin: 0;
+  }
+  .start-menu .menu-items > div {
+    padding: 1.2vh 1vw;
+    border-radius: 1.6vh;
+    gap: 0.8vw;
+  }
+  .start-menu .menu-items > div > div:first-child {
+    width: 7vh;
+    height: 7vh;
+  }
+  .start-menu .menu-items svg { width: 4.2vh; height: 4.2vh; }
+  .start-menu .menu-items .text-xs { font-size: 3.4vh; line-height: 1.15; }
+  .start-menu .menu-items .text-\[10px\] { font-size: 2.8vh; line-height: 1.15; }
+  .start-menu .menu-start {
+    font-size: 5vh;
+    padding: 1.8vh 4vw;
+    margin: 0;
+  }
+  .start-menu .menu-start svg { width: 5.5vh; height: 5.5vh; }
+  .start-menu .menu-daily {
+    max-width: none;
+    width: 100%;
+    margin: 0;
+    padding: 1.2vh 2vw;
+    font-size: 3.4vh;
+  }
+  .start-menu .menu-daily > div:first-child {
+    font-size: 3.8vh;
+    margin-bottom: 0.6vh;
+  }
+  .start-menu .menu-daily-grid {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 0.4vh 2.5vw;
+    line-height: 1.35;
+  }
+  .start-menu .menu-daily-grid span:first-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 }
 
 @media (max-height: 560px) {
