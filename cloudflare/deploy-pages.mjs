@@ -4,7 +4,6 @@
 //        node cloudflare/deploy-pages.mjs
 // (In Muse, the same steps run through the cloudflare connector's
 // execute API instead of a raw token.)
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
@@ -25,7 +24,17 @@ const api = async (method, path, body, headers = {}) => {
 };
 
 const html = readFileSync(new URL("../dist/index.html", import.meta.url));
-const hash = createHash("sha256").update(html).digest("hex").slice(0, 32);
+// Pages asset hash must match wrangler exactly:
+// blake3(base64(contents) + extensionWithoutDot).hex.slice(0, 32)
+// Plain sha256 of the bytes uploads fine but serves HTTP 500.
+let blake3;
+try {
+  ({ blake3 } = await import("blake3-wasm"));
+} catch {
+  console.error("Install blake3-wasm first: npm i -D blake3-wasm");
+  process.exit(1);
+}
+const hash = blake3(html.toString("base64") + "html").toString("hex").slice(0, 32);
 
 // 1. Create the project (ignore "already exists")
 try {
