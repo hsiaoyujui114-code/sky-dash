@@ -3095,7 +3095,7 @@ export default function Game() {
           )}
 
           {gameConfig?.announcement && (
-            <div className="mb-2 px-4 py-1.5 rounded-full bg-amber-500/15 border border-amber-400/50 text-amber-200 text-xs font-bold pointer-events-none">
+            <div className="menu-announce mb-2 px-4 py-1.5 rounded-full bg-amber-500/15 border border-amber-400/50 text-amber-200 text-xs font-bold pointer-events-none">
               📢 {gameConfig.announcement}
             </div>
           )}
@@ -3441,7 +3441,7 @@ export default function Game() {
             </div>
           )}
 
-          <div className="grid grid-cols-4 gap-2 mb-3 pointer-events-none max-w-2xl w-full">
+          <div className="menu-items grid grid-cols-4 gap-2 mb-3 pointer-events-none max-w-2xl w-full">
             <div className="flex items-center gap-2 bg-slate-800/50 p-2 rounded-xl">
               <div className="w-8 h-8 shrink-0 rounded-full bg-blue-500/20 border-2 border-blue-500 flex items-center justify-center">
                 <Shield className="w-6 h-6 text-blue-400" />
@@ -3528,15 +3528,15 @@ export default function Game() {
               e.stopPropagation();
               setGameState("level_select");
             }}
-            className="mb-auto flex items-center gap-2 bg-emerald-500 hover:bg-emerald-400 text-slate-900 px-7 py-3 rounded-full font-bold text-lg transition-all hover:scale-105 cursor-pointer"
+            className="menu-start mb-auto flex items-center gap-2 bg-emerald-500 hover:bg-emerald-400 text-slate-900 px-7 py-3 rounded-full font-bold text-lg transition-all hover:scale-105 cursor-pointer"
           >
             <Play className="w-6 h-6 fill-current" />
             <span>START GAME</span>
           </button>
             {dailyChallenge && dailyChallenge.rows.length > 0 && (
-              <div className="mt-3 mb-auto w-full max-w-2xl bg-slate-800/80 border border-slate-700 rounded-xl px-5 py-3 text-sm pointer-events-none">
+              <div className="menu-daily mt-3 mb-auto w-full max-w-2xl bg-slate-800/80 border border-slate-700 rounded-xl px-5 py-3 text-sm pointer-events-none">
                 <div className="text-amber-300 font-bold mb-1 text-center">今日挑戰前 10 名</div>
-                <div className="grid grid-cols-2 gap-x-10">
+                <div className="menu-daily-grid grid grid-cols-2 gap-x-10">
                 {dailyChallenge.rows.map((r, i) => (
                   <div key={i} className="flex justify-between gap-2 text-slate-300">
                     <span>{i + 1}. {r.playerName}</span>
