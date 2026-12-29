@@ -39,8 +39,11 @@ body {
   animation: shield-pulse 1s ease-in-out infinite;
 }
 
-/* Compact start menu on short screens (phone landscape) */
+/* Compact start menu on short screens (phone landscape):
+   shrink everything so the whole menu fits one screen, no scrolling */
 @media (max-height: 560px) {
+  .start-menu { overflow: hidden; }
+  .start-menu > div { zoom: 0.60; padding-top: 0.35rem; padding-bottom: 0.35rem; }
   .start-menu h1 { font-size: 2rem; line-height: 1.1; margin-bottom: 0.25rem; }
   .start-menu p { margin-bottom: 0.25rem; font-size: 0.75rem; }
   .start-menu button { padding: 0.35rem 0.6rem; font-size: 0.8rem; }
