@@ -90,6 +90,8 @@ export default function Game() {
   );
   const [showInstructions, setShowInstructions] = useState(false);
   const [showItems, setShowItems] = useState(false);
+  const [showRename, setShowRename] = useState(false);
+  const [renameInput, setRenameInput] = useState("");
   const [score, setScore] = useState(0);
   const [highScore, setHighScore] = useState(0);
   const [history, setHistory] = useState<ScoreRecord[]>([]);
@@ -154,6 +156,10 @@ export default function Game() {
 
   const requestRef = useRef<number>();
   const isThrusting = useRef(false);
+  // Track pointer interaction so mouse/touch release never looks like
+  // a window blur that auto-pauses the game
+  const activePointerIdRef = useRef<number | null>(null);
+  const lastPointerAtRef = useRef(0);
 
   const playerRef = useRef<Player>({
     x: 100,
@@ -275,7 +281,24 @@ export default function Game() {
       playerRef.current.width = SHIPS[savedShip as ShipType].width;
       playerRef.current.height = SHIPS[savedShip as ShipType].height;
     }
+
+    const savedName = localStorage.getItem("skyDashPlayerName");
+    if (savedName && savedName.trim()) {
+      setPlayerName(savedName.trim().slice(0, 20));
+      playerNameRef.current = savedName.trim().slice(0, 20);
+      setGameState("start");
+    }
   }, []);
+
+  // Save the player name so it takes effect immediately and survives reloads
+  const savePlayerName = (name: string) => {
+    const trimmed = name.trim().slice(0, 20);
+    if (!trimmed) return false;
+    setPlayerName(trimmed);
+    playerNameRef.current = trimmed;
+    localStorage.setItem("skyDashPlayerName", trimmed);
+    return true;
+  };
 
   const selectShip = (shipId: ShipType) => {
     playSound("select");
@@ -2681,6 +2704,7 @@ export default function Game() {
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat) return;
       if ((e.code === "KeyP" || e.key === "p") && gameState === "playing") {
         togglePause();
         return;
@@ -2705,13 +2729,22 @@ export default function Game() {
     };
 
     const handleBlur = () => {
-      if (
-        isPlayingRef.current &&
-        !isMultiplayerRef.current &&
-        !isPausedRef.current
-      ) {
-        togglePause();
-      }
+      // Only pause on a genuine loss of focus. Mouse/touch press and
+      // release can fire blur-like events in some browsers/automation,
+      // so wait a moment and confirm the window really lost focus and
+      // the player is not actively holding/releasing the pointer.
+      window.setTimeout(() => {
+        if (
+          !document.hasFocus() &&
+          activePointerIdRef.current === null &&
+          performance.now() - lastPointerAtRef.current > 800 &&
+          isPlayingRef.current &&
+          !isMultiplayerRef.current &&
+          !isPausedRef.current
+        ) {
+          togglePause();
+        }
+      }, 350);
     };
     const handleVisibilityChange = () => {
       if (
@@ -2745,7 +2778,15 @@ export default function Game() {
     }
   }, [gameState, leaderboardMode, fetchLeaderboardData]);
 
-  const handlePointerDown = () => {
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    lastPointerAtRef.current = performance.now();
+    activePointerIdRef.current = e.pointerId;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Pointer capture is best-effort; thrust still works without it
+    }
     if (gameState === "start") {
       setGameState("level_select");
     } else if (
@@ -2756,8 +2797,23 @@ export default function Game() {
     }
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    lastPointerAtRef.current = performance.now();
+    if (
+      activePointerIdRef.current !== null &&
+      e.pointerId !== activePointerIdRef.current
+    ) {
+      return;
+    }
+    activePointerIdRef.current = null;
     isThrusting.current = false;
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
   };
 
   const toggleFullscreen = () => {
@@ -2812,7 +2868,6 @@ export default function Game() {
         className="w-full h-full block cursor-pointer touch-none"
         onPointerDown={handlePointerDown}
         onPointerUp={handlePointerUp}
-        onPointerLeave={handlePointerUp}
         onPointerCancel={handlePointerUp}
       />
 
@@ -2852,7 +2907,7 @@ export default function Game() {
                 setPlayerName(newName);
               }}
               onKeyPress={(e) => {
-                if (e.key === "Enter" && playerName.trim()) {
+                if (e.key === "Enter" && savePlayerName(playerName)) {
                   setGameState("start");
                 }
               }}
@@ -2864,7 +2919,7 @@ export default function Game() {
 
             <button
               onClick={() => {
-                if (playerName.trim()) {
+                if (savePlayerName(playerName)) {
                   setGameState("start");
                 }
               }}
@@ -3084,13 +3139,23 @@ export default function Game() {
           <h1 className="mt-auto text-4xl sm:text-6xl font-black text-transparent bg-clip-text bg-gradient-to-br from-emerald-400 to-cyan-500 mb-3 tracking-tight">
             SKY DASH
           </h1>
-          {totalPlayers > 0 && (
+          {(totalPlayers > 0 || playerName) && (
             <p className="text-slate-400 text-sm mb-3">
-              已有{" "}
-              <span className="text-emerald-400 font-bold">
-                {totalPlayers.toLocaleString()}
-              </span>{" "}
-              位玩家挑戰過
+              {playerName && (
+                <>
+                  玩家：<span className="text-pink-300 font-bold">{playerName}</span>
+                  {"　"}
+                </>
+              )}
+              {totalPlayers > 0 && (
+                <>
+                  已有{" "}
+                  <span className="text-emerald-400 font-bold">
+                    {totalPlayers.toLocaleString()}
+                  </span>{" "}
+                  位玩家挑戰過
+                </>
+              )}
             </p>
           )}
 
@@ -3168,7 +3233,60 @@ export default function Game() {
               <Sparkles className="w-5 h-5" />
               <span className="font-bold">道具列表</span>
             </button>
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                setRenameInput(playerName);
+                setShowRename(true);
+              }}
+              className="bg-pink-600 hover:bg-pink-500 text-white px-3 py-2 rounded-lg border border-pink-400 flex items-center gap-1.5 whitespace-nowrap text-sm transition-colors cursor-pointer"
+            >
+              <span className="font-bold">改名字</span>
+            </button>
           </div>
+
+          {showRename && (
+            <div className="absolute inset-0 bg-slate-900/95 z-50 flex flex-col items-center justify-center p-6" onPointerDown={(e) => e.stopPropagation()}>
+              <div className="w-full max-w-sm bg-slate-800 border border-slate-700 rounded-3xl p-6 flex flex-col items-center gap-4">
+                <h2 className="text-2xl font-black text-white">改名字</h2>
+                <input
+                  type="text"
+                  value={renameInput}
+                  onChange={(e) => setRenameInput(e.target.value.slice(0, 20))}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && savePlayerName(renameInput)) {
+                      setShowRename(false);
+                    }
+                  }}
+                  autoFocus
+                  maxLength={20}
+                  className="w-full bg-slate-900 border-2 border-slate-700 focus:border-emerald-500 rounded-xl px-4 py-3 text-white text-center text-lg focus:outline-none"
+                  placeholder="輸入新名字..."
+                />
+                <div className="flex gap-3">
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (savePlayerName(renameInput)) setShowRename(false);
+                    }}
+                    disabled={!renameInput.trim()}
+                    className="bg-emerald-500 hover:bg-emerald-400 disabled:bg-slate-700 disabled:text-slate-500 text-slate-900 font-black px-6 py-3 rounded-xl cursor-pointer"
+                  >
+                    儲存
+                  </button>
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setShowRename(false);
+                    }}
+                    className="bg-slate-700 hover:bg-slate-600 text-white font-bold px-6 py-3 rounded-xl cursor-pointer"
+                  >
+                    取消
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
 
 
           {showItems && (
@@ -3886,7 +4004,7 @@ export default function Game() {
             <button
               onClick={(e) => {
                 e.stopPropagation();
-                setGameState("level_select");
+                setGameState("start");
               }}
               className="flex items-center gap-2 bg-slate-700 hover:bg-slate-600 text-white px-6 py-3 rounded-full font-bold transition-all hover:scale-105 cursor-pointer"
             >
@@ -3935,7 +4053,7 @@ export default function Game() {
             <button
               onClick={(e) => {
                 e.stopPropagation();
-                setGameState("level_select");
+                setGameState("start");
               }}
               className="flex items-center gap-2 bg-slate-700 hover:bg-slate-600 text-white px-6 py-3 rounded-full font-bold transition-all hover:scale-105 cursor-pointer"
             >
